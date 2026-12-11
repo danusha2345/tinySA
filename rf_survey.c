@@ -247,15 +247,17 @@ static void survey_draw_progress(uint8_t pass, uint16_t step_idx, uint16_t step_
 }
 
 static bool survey_run_avg_segment(freq_t seg_start, freq_t seg_stop, uint16_t points,
-                                   uint8_t avg_n, bool from_console)
+                                   uint8_t avg_n)
 {
   set_frequencies(seg_start, seg_stop, points);
   for (uint8_t a = 0; a < avg_n; a++) {
-    if (ui_survey_abort_requested() || (from_console && operation_requested))
+    if (ui_survey_abort_requested() || operation_requested != OP_NONE)
       return false;
     setting.sweep = true;
     sweep(true);
     setting.sweep = false;
+    if (operation_requested != OP_NONE)
+      return false;
     for (uint16_t i = 0; i < points; i++) {
       float v = value(measured[TRACE_ACTUAL][i]);
       if (a == 0) {
@@ -290,12 +292,22 @@ void rf_survey_run(bool from_console)
   freq_t seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
                     (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL : 125000000ULL;
 
-  freq_t f_min = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) ? minFreq : get_sweep_frequency(ST_START);
-  freq_t f_max = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) ? maxFreq : get_sweep_frequency(ST_STOP);
-  if (f_max <= f_min) {
-    f_min = minFreq;
-    f_max = maxFreq;
+  freq_t f_min, f_max;
+  if (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) {
+    f_min = (minFreq < 100000ULL) ? 100000ULL : minFreq;
+    freq_t ultra_cap = setting.ultra ? 7300000000ULL : 900000000ULL;
+    f_max = (maxFreq > ultra_cap) ? ultra_cap : maxFreq;
+  } else {
+    f_min = get_sweep_frequency(ST_START);
+    f_max = get_sweep_frequency(ST_STOP);
   }
+  if (f_max <= f_min) {
+    f_min = 100000ULL;
+    f_max = setting.ultra ? 7300000000ULL : 900000000ULL;
+  }
+
+  // Clear pending UI touch/button flags so sweep(true) does not abort immediately
+  operation_requested = OP_NONE;
 
   // Save current instrument state
   pause_sweep();
@@ -391,7 +403,7 @@ void rf_survey_run(bool from_console)
     }
     uint32_t rbw1_hz = rbw1_x10 * 100;
 
-    if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rf_survey_cfg.avg_count, from_console)) {
+    if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rf_survey_cfg.avg_count)) {
       aborted = true;
       break;
     }
@@ -478,7 +490,7 @@ void rf_survey_run(bool from_console)
         freq_t sub_end = cur + max_p2_span;
         if (sub_end > ze) sub_end = ze;
 
-        if (!survey_run_avg_segment(cur, sub_end, POINTS_COUNT, p2_avg, from_console)) {
+        if (!survey_run_avg_segment(cur, sub_end, POINTS_COUNT, p2_avg)) {
           aborted = true;
           break;
         }
