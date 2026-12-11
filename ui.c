@@ -22,6 +22,7 @@
 #include "hal.h"
 #include "chprintf.h"
 #include "nanovna.h"
+#include "rf_survey.h"
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
@@ -517,6 +518,20 @@ touch_wait_release(void)
   while (touch_check() != EVT_TOUCH_NONE) {
     chThdSleepMilliseconds(20);
   }
+}
+
+bool
+ui_survey_abort_requested(void)
+{
+  if (touch_check() == EVT_TOUCH_PRESSED) {
+    touch_wait_release();
+    return true;
+  }
+  if (btn_check() & EVT_BUTTON_SINGLE_CLICK)
+    return true;
+  if (operation_requested & OP_CONSOLE)
+    return true;
+  return false;
 }
 #if 0
 static inline void
@@ -5443,6 +5458,76 @@ static const menuitem_t menu_measure_noise_figure[] =
 };
 #endif
 
+#ifdef TINYSA4
+static UI_FUNCTION_CALLBACK(menu_rf_survey_start_cb)
+{
+  (void)data;
+  touch_wait_release();
+  rf_survey_run(false);
+  ui_mode_normal();
+}
+
+static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
+{
+  if (b) {
+    switch (data) {
+      case 0:
+        b->param_1.text = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) ? "FULL" : "SPAN";
+        break;
+      case 1:
+        b->param_1.u = rf_survey_cfg.avg_count;
+        break;
+      case 2:
+        b->param_1.u = rf_survey_cfg.thresh_db;
+        break;
+      case 3:
+        b->param_1.text = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? "FAST" :
+                          (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" : "BAL";
+        break;
+      case 4:
+        b->param_1.text = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
+                          (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? "PEAK" : "AVG+PK";
+        break;
+    }
+    return;
+  }
+  switch (data) {
+    case 0:
+      rf_survey_cfg.range_mode = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL)
+                                   ? SURVEY_RANGE_SPAN : SURVEY_RANGE_FULL;
+      break;
+    case 1:
+      if (rf_survey_cfg.avg_count == 1) rf_survey_cfg.avg_count = 4;
+      else if (rf_survey_cfg.avg_count == 4) rf_survey_cfg.avg_count = 8;
+      else if (rf_survey_cfg.avg_count == 8) rf_survey_cfg.avg_count = 16;
+      else rf_survey_cfg.avg_count = 1;
+      break;
+    case 2:
+      if (rf_survey_cfg.thresh_db == 6) rf_survey_cfg.thresh_db = 10;
+      else if (rf_survey_cfg.thresh_db == 10) rf_survey_cfg.thresh_db = 15;
+      else if (rf_survey_cfg.thresh_db == 15) rf_survey_cfg.thresh_db = 20;
+      else rf_survey_cfg.thresh_db = 6;
+      break;
+    case 3:
+      rf_survey_cfg.profile = (rf_survey_cfg.profile + 1) % 3;
+      break;
+    case 4:
+      rf_survey_cfg.detect_mode = (rf_survey_cfg.detect_mode + 1) % 3;
+      break;
+  }
+}
+
+static const menuitem_t menu_rf_survey[] = {
+  { MT_CALLBACK,     0, "START\nSURVEY",     menu_rf_survey_start_cb },
+  { MT_ADV_CALLBACK, 0, "RANGE\n%s",         menu_rf_survey_opt_acb },
+  { MT_ADV_CALLBACK, 1, "AVERAGE\n%ux",      menu_rf_survey_opt_acb },
+  { MT_ADV_CALLBACK, 2, "THRESH\n+%udB",     menu_rf_survey_opt_acb },
+  { MT_ADV_CALLBACK, 3, "PROFILE\n%s",       menu_rf_survey_opt_acb },
+  { MT_ADV_CALLBACK, 4, "DETECT\n%s",        menu_rf_survey_opt_acb },
+  { MT_NONE,         0, NULL,                menu_back }
+};
+#endif
+
 static const menuitem_t menu_measure2[] = {
   { MT_ADV_CALLBACK,            M_AM,           "AM",           menu_measure_acb},
   { MT_ADV_CALLBACK,            M_FM,           "FM",           menu_measure_acb},
@@ -5461,6 +5546,9 @@ static const menuitem_t menu_measure2[] = {
 //#endif
 #ifdef __FFT_DECONV__
   { MT_ADV_CALLBACK,            M_DECONV,  "DECONV",         menu_measure_acb},
+#endif
+#ifdef TINYSA4
+  { MT_SUBMENU,                 0,         "RF\nSURVEY",     menu_rf_survey},
 #endif
   { MT_NONE,   0, NULL, menu_back} // next-> menu_back
 };

@@ -1764,6 +1764,7 @@ void handle_touch_interrupt(void);
 void touch_cal_exec(void);
 void touch_draw_test(void);
 void enter_dfu(void);
+bool ui_survey_abort_requested(void);
 
 #ifdef TINYSA4
 extern char range_text[20];
