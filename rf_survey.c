@@ -21,6 +21,41 @@ rf_survey_cfg_t rf_survey_cfg = {
 static survey_zone_t __attribute__((section(".ram4"))) survey_zones[SURVEY_MAX_ZONES];
 static uint16_t survey_zone_count = 0;
 
+// Adaptive RBW selector: picks smallest supported RBW >= step_hz (Pass 1)
+// or scales RBW to zone width within profile limits (Pass 2)
+static uint32_t survey_pick_rbw_x10(freq_t span_hz, uint8_t pass, uint8_t profile)
+{
+  static const uint32_t rbw_tbl_x10[] = { 2, 10, 30, 100, 300, 1000, 3000, 6000 };
+  const int tbl_len = (int)(sizeof(rbw_tbl_x10) / sizeof(rbw_tbl_x10[0]));
+
+  freq_t step_hz = span_hz / (POINTS_COUNT - 1);
+  if (step_hz < 200) step_hz = 200;
+
+  uint32_t min_x10 = 2, max_x10 = 6000;
+  if (pass == 1) {
+    max_x10 = (profile == SURVEY_PROF_FAST) ? 6000 :
+              (profile == SURVEY_PROF_DEEP) ? 1000 : 3000;
+    min_x10 = 100; // >= 10 kHz for Pass 1 overview
+  } else {
+    if (profile == SURVEY_PROF_FAST) {
+      min_x10 = 30;   max_x10 = 300;  // 3 kHz .. 30 kHz
+    } else if (profile == SURVEY_PROF_DEEP) {
+      min_x10 = 2;    max_x10 = 30;   // 200 Hz .. 3 kHz
+    } else {
+      min_x10 = 10;   max_x10 = 100;  // 1 kHz .. 10 kHz
+    }
+  }
+
+  for (int i = 0; i < tbl_len; i++) {
+    uint32_t r_x10 = rbw_tbl_x10[i];
+    if (r_x10 < min_x10) continue;
+    if (r_x10 >= max_x10) return max_x10;
+    if ((freq_t)r_x10 * 100ULL >= step_hz)
+      return r_x10;
+  }
+  return max_x10;
+}
+
 static float survey_estimate_noise_floor(const float *avg_trace, uint16_t points)
 {
   if (points == 0)
@@ -114,15 +149,16 @@ static bool survey_write_trace_csv(uint32_t rbw_hz, uint8_t pass, uint16_t zone_
 }
 
 static void survey_draw_progress(uint8_t pass, uint16_t step_idx, uint16_t step_total,
-                                 freq_t f_cur, uint16_t zones, bool draw_bg)
+                                 freq_t f_cur, uint32_t rbw_hz, float noise_floor,
+                                 uint16_t zones, bool draw_bg, bool draw_plot)
 {
 #ifdef __UI_OFF__
   if (ui_off)
     return;
 #endif
-  char line[48];
-  const int box_w = 300;
-  const int box_h = 110;
+  char line[52];
+  const int box_w = 340;
+  const int box_h = 196;
   const int bx = (LCD_WIDTH - box_w) / 2;
   const int by = (LCD_HEIGHT - box_h) / 2;
 
@@ -130,33 +166,84 @@ static void survey_draw_progress(uint8_t pass, uint16_t step_idx, uint16_t step_
     ili9341_set_background(LCD_MENU_COLOR);
     ili9341_fill(bx, by, box_w, box_h);
     ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
-    ili9341_drawstring_7x13("RF SURVEY (2-PASS)", bx + 12, by + 8);
+    ili9341_drawstring_7x13("RF SURVEY (ADAPTIVE AVG)", bx + 12, by + 7);
     ili9341_set_background(LCD_FG_COLOR);
-    ili9341_fill(bx + 3, by + 26, box_w - 6, box_h - 29);
+    ili9341_fill(bx + 3, by + 24, box_w - 6, box_h - 27);
   }
 
   ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
   ili9341_set_background(LCD_FG_COLOR);
 
-  plot_printf(line, sizeof(line), "Pass %d/2  [%d/%d]   ", pass, step_idx, step_total);
-  ili9341_drawstring_7x13(line, bx + 14, by + 34);
+  plot_printf(line, sizeof(line), "Pass %d/2 [%d/%d] RBW:%u.%uk   ",
+              pass, step_idx, step_total, rbw_hz / 1000, (rbw_hz % 1000) / 100);
+  ili9341_drawstring_7x13(line, bx + 12, by + 30);
 
   uint32_t mhz = (uint32_t)(f_cur / 1000000ULL);
-  plot_printf(line, sizeof(line), "Freq: %u MHz  Zones: %d   ", mhz, zones);
-  ili9341_drawstring_7x13(line, bx + 14, by + 54);
+  plot_printf(line, sizeof(line), "F:%uMHz Zones:%d NF:%.0fdBm   ",
+              mhz, zones, noise_floor);
+  ili9341_drawstring_7x13(line, bx + 12, by + 48);
+
+  // Live averaged + peak mini-spectrum
+  const int px = bx + 12;
+  const int py = by + 66;
+  const int pw = box_w - 24;
+  const int ph = 86;
+  ili9341_set_background(LCD_BG_COLOR);
+  ili9341_fill(px, py, pw, ph);
+
+  if (draw_plot) {
+    float vmin = noise_floor - 10.0f;
+    float vmax = vmin + 80.0f;
+    for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+      if (measured[TRACE_STORED][i] > vmax) vmax = measured[TRACE_STORED][i];
+    }
+    float span_db = vmax - vmin;
+    if (span_db < 20.0f) span_db = 20.0f;
+
+    // Threshold line
+    float thr_lvl = noise_floor + (float)rf_survey_cfg.thresh_db;
+    int ty = py + ph - 1 - (int)(((thr_lvl - vmin) / span_db) * (float)(ph - 2));
+    if (ty >= py && ty < py + ph) {
+      ili9341_set_background(LCD_GRID_COLOR);
+      ili9341_fill(px, ty, pw, 1);
+    }
+
+    // Draw Peak (TRACE_STORED) and Avg (TRACE_TEMP) bars/dots
+    for (int x = 0; x < pw; x++) {
+      uint16_t idx = (uint16_t)(((uint32_t)x * POINTS_COUNT) / (uint32_t)pw);
+      if (idx >= POINTS_COUNT) idx = POINTS_COUNT - 1;
+
+      float pk = measured[TRACE_STORED][idx];
+      float av = measured[TRACE_TEMP][idx];
+
+      int y_pk = py + ph - 1 - (int)(((pk - vmin) / span_db) * (float)(ph - 2));
+      int y_av = py + ph - 1 - (int)(((av - vmin) / span_db) * (float)(ph - 2));
+      if (y_pk < py) y_pk = py;
+      if (y_pk >= py + ph) y_pk = py + ph - 1;
+      if (y_av < py) y_av = py;
+      if (y_av >= py + ph) y_av = py + ph - 1;
+
+      if (y_pk < y_av) {
+        ili9341_set_background(LCD_TRACE_2_COLOR);
+        ili9341_fill(px + x, y_pk, 1, y_av - y_pk);
+      }
+      ili9341_set_background(LCD_TRACE_1_COLOR);
+      ili9341_fill(px + x, y_av, 1, 2);
+    }
+  }
 
   // Progress bar
-  int bar_w = box_w - 28;
-  int fill_w = (step_total > 0) ? ((int)step_idx * bar_w) / (int)step_total : 0;
-  if (fill_w > bar_w) fill_w = bar_w;
+  int bar_y = py + ph + 8;
+  int fill_w = (step_total > 0) ? ((int)step_idx * pw) / (int)step_total : 0;
+  if (fill_w > pw) fill_w = pw;
   ili9341_set_background(LCD_MENU_COLOR);
-  ili9341_fill(bx + 14, by + 76, fill_w, 10);
+  ili9341_fill(px, bar_y, fill_w, 10);
   ili9341_set_background(LCD_BG_COLOR);
-  if (bar_w > fill_w)
-    ili9341_fill(bx + 14 + fill_w, by + 76, bar_w - fill_w, 10);
+  if (pw > fill_w)
+    ili9341_fill(px + fill_w, bar_y, pw - fill_w, 10);
 
   ili9341_set_background(LCD_FG_COLOR);
-  ili9341_drawstring_7x13("Touch / Click to Abort", bx + 14, by + 91);
+  ili9341_drawstring_7x13("Touch / Click to Abort", px, bar_y + 13);
 }
 
 static bool survey_run_avg_segment(freq_t seg_start, freq_t seg_stop, uint16_t points,
@@ -199,18 +286,9 @@ void rf_survey_run(bool from_console)
   }
 #endif
 
-  // Profile parameters
-  uint32_t rbw1_x10, rbw2_x10;
-  freq_t seg_span;
-  if (rf_survey_cfg.profile == SURVEY_PROF_FAST) {
-    rbw1_x10 = 6000; rbw2_x10 = 300; seg_span = 250000000ULL;
-  } else if (rf_survey_cfg.profile == SURVEY_PROF_DEEP) {
-    rbw1_x10 = 1000; rbw2_x10 = 30;  seg_span = 45000000ULL;
-  } else {
-    rbw1_x10 = 3000; rbw2_x10 = 100; seg_span = 125000000ULL;
-  }
-  uint32_t rbw1_hz = rbw1_x10 * 100;
-  uint32_t rbw2_hz = rbw2_x10 * 100;
+  // Segment span for Pass 1 overview
+  freq_t seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
+                    (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL : 125000000ULL;
 
   freq_t f_min = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) ? minFreq : get_sweep_frequency(ST_START);
   freq_t f_max = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) ? maxFreq : get_sweep_frequency(ST_STOP);
@@ -265,15 +343,16 @@ void rf_survey_run(bool from_console)
     char *buf = (char *)spi_buffer;
     const char *det_name = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
                            (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? "PEAK" : "AVG+PEAK";
+    const char *prof_name = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? "FAST" :
+                            (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" : "BALANCED";
     const char *lna_str = setting.lna ? "ON" : "OFF";
     int atten_db = setting.auto_attenuation ? -1 : (int)get_attenuation();
     buf += plot_printf(buf, 512,
       "# Instrument: Zeenko ZS-407 (tinySA Ultra+)\r\n"
-      "# Mode: Dual-Pass RF Survey\r\n"
+      "# Mode: Dual-Pass Adaptive RF Survey\r\n"
       "# File: %s\r\n"
       "# Range_Hz: %U - %U\r\n"
-      "# Pass1_RBW_Hz: %u\r\n"
-      "# Pass2_RBW_Hz: %u\r\n"
+      "# Profile: %s (Adaptive RBW)\r\n"
       "# Averaging: %u\r\n"
       "# Threshold_dB: %u\r\n"
       "# DetectMode: %s\r\n"
@@ -282,7 +361,7 @@ void rf_survey_run(bool from_console)
       "# Unit: dBm\r\n"
       "Freq_Hz,Avg_dBm,Peak_dBm,RBW_Hz,Pass,Zone_ID,NoiseFloor_dBm\r\n",
       filename, f_min, f_max,
-      rbw1_hz, rbw2_hz,
+      prof_name,
       rf_survey_cfg.avg_count, rf_survey_cfg.thresh_db, det_name,
       lna_str, atten_db);
     res = survey_write_buf((char *)spi_buffer, buf - (char *)spi_buffer);
@@ -292,18 +371,25 @@ void rf_survey_run(bool from_console)
   uint16_t total_segs = (uint16_t)(((f_max - f_min) + seg_span - 1) / seg_span);
   if (total_segs == 0) total_segs = 1;
 
-  set_RBW(rbw1_x10);
+  uint32_t last_rbw_x10 = 0;
   if (!from_console)
-    survey_draw_progress(1, 0, total_segs, f_min, 0, true);
+    survey_draw_progress(1, 0, total_segs, f_min, 0, -100.0f, 0, true, false);
   else
     shell_printf("Survey started: %s (%u segs)\r\n", filename, total_segs);
 
-  // ---------------- PASS 1: Overview ----------------
+  // ---------------- PASS 1: Adaptive Overview ----------------
   for (uint16_t s = 0; s < total_segs; s++) {
     freq_t seg_start = f_min + (freq_t)s * seg_span;
     freq_t seg_stop = seg_start + seg_span;
     if (seg_stop > f_max || s == total_segs - 1)
       seg_stop = f_max;
+
+    uint32_t rbw1_x10 = survey_pick_rbw_x10(seg_stop - seg_start, 1, rf_survey_cfg.profile);
+    if (rbw1_x10 != last_rbw_x10) {
+      set_RBW(rbw1_x10);
+      last_rbw_x10 = rbw1_x10;
+    }
+    uint32_t rbw1_hz = rbw1_x10 * 100;
 
     if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rf_survey_cfg.avg_count, from_console)) {
       aborted = true;
@@ -359,19 +445,14 @@ void rf_survey_run(bool from_console)
     }
 
     if (!from_console)
-      survey_draw_progress(1, s + 1, total_segs, seg_stop, survey_zone_count, false);
+      survey_draw_progress(1, s + 1, total_segs, seg_stop, rbw1_hz, noise_floor, survey_zone_count, false, true);
   }
 
-  // ---------------- PASS 2: Detailed Zones (with sub-chunking for wide zones) ----------------
+  // ---------------- PASS 2: Adaptive Detailed Zones ----------------
   if (!aborted && survey_zone_count > 0) {
     uint8_t p2_avg = (rf_survey_cfg.avg_count > 4) ? 4 : rf_survey_cfg.avg_count;
-    // Guarantee bin step <= RBW2 / 2 so narrow signals inside wide zones are never missed
-    freq_t max_p2_span = (freq_t)(POINTS_COUNT - 1) * (freq_t)(rbw2_hz / 2);
-    if (max_p2_span < 500000ULL) max_p2_span = 500000ULL;
-
-    set_RBW(rbw2_x10);
     if (!from_console)
-      survey_draw_progress(2, 0, survey_zone_count, survey_zones[0].start, survey_zone_count, true);
+      survey_draw_progress(2, 0, survey_zone_count, survey_zones[0].start, 0, -100.0f, survey_zone_count, true, false);
     else
       shell_printf("Pass 2: %u zones\r\n", survey_zone_count);
 
@@ -380,6 +461,18 @@ void rf_survey_run(bool from_console)
       freq_t ze = survey_zones[z].stop;
       if (ze <= zs) continue;
 
+      uint32_t rbw2_x10 = survey_pick_rbw_x10(ze - zs, 2, rf_survey_cfg.profile);
+      if (rbw2_x10 != last_rbw_x10) {
+        set_RBW(rbw2_x10);
+        last_rbw_x10 = rbw2_x10;
+      }
+      uint32_t rbw2_hz = rbw2_x10 * 100;
+
+      // Guarantee bin step <= RBW2 / 2 so narrow signals inside wide zones are never missed
+      freq_t max_p2_span = (freq_t)(POINTS_COUNT - 1) * (freq_t)(rbw2_hz / 2);
+      if (max_p2_span < 200000ULL) max_p2_span = 200000ULL;
+
+      float last_nf = -100.0f;
       freq_t cur = zs;
       while (cur < ze) {
         freq_t sub_end = cur + max_p2_span;
@@ -390,8 +483,8 @@ void rf_survey_run(bool from_console)
           break;
         }
 
-        float noise_floor = survey_estimate_noise_floor(measured[TRACE_TEMP], POINTS_COUNT);
-        if (!survey_write_trace_csv(rbw2_hz, 2, z + 1, noise_floor)) {
+        last_nf = survey_estimate_noise_floor(measured[TRACE_TEMP], POINTS_COUNT);
+        if (!survey_write_trace_csv(rbw2_hz, 2, z + 1, last_nf)) {
           aborted = true;
           break;
         }
@@ -400,7 +493,7 @@ void rf_survey_run(bool from_console)
       if (aborted) break;
 
       if (!from_console)
-        survey_draw_progress(2, z + 1, survey_zone_count, ze, survey_zone_count, false);
+        survey_draw_progress(2, z + 1, survey_zone_count, ze, rbw2_hz, last_nf, survey_zone_count, false, true);
     }
   }
 
