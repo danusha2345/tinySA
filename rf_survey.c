@@ -29,10 +29,15 @@ rf_survey_cfg_t rf_survey_cfg = {
 
 static survey_zone_t __attribute__((section(".ram4"))) survey_zones[SURVEY_MAX_ZONES];
 static uint16_t survey_zone_count = 0;
-static survey_peak_t survey_top_peaks[SURVEY_TOP_PEAKS];
+static survey_peak_t __attribute__((section(".ram4"))) survey_top_peaks[SURVEY_TOP_PEAKS];
 static uint8_t survey_top_count = 0;
-static char survey_last_file[32] = "";
+static char __attribute__((section(".ram4"))) survey_last_file[32];
+static char __attribute__((section(".ram4"))) survey_line[64];
 static bool survey_last_aborted = false;
+static bool survey_has_plot = false;
+static float survey_last_nf = -100.0f;
+static freq_t survey_last_freq = 0;
+static uint32_t survey_last_rbw = 0;
 
 // Adaptive RBW selector: picks smallest supported RBW >= step_hz (Pass 1)
 // or scales RBW to zone width within profile limits (Pass 2, faster on wide >10MHz bands)
@@ -285,16 +290,15 @@ static void survey_draw_top_peaks(void)
   }
 
   survey_sort_top_peaks();
-  char line[64];
   for (uint8_t i = 0; i < survey_top_count; i++) {
     uint32_t mhz = (uint32_t)(survey_top_peaks[i].freq / 1000000ULL);
     uint32_t khz = (uint32_t)((survey_top_peaks[i].freq % 1000000ULL) / 1000ULL);
     float delta = survey_top_peaks[i].peak_dbm - survey_top_peaks[i].avg_dbm;
     const char *kind = (delta < 3.0f) ? "CW" : (delta > 8.0f) ? "PLS" : "MOD";
-    plot_printf(line, sizeof(line), "#%u %4u.%03uMHz %6.1fdBm SNR+%2.0f [%s]",
+    plot_printf(survey_line, sizeof(survey_line), "#%u %4u.%03uMHz %6.1fdBm SNR+%2.0f [%s]",
                 (uint32_t)(i + 1), mhz, khz,
                 survey_top_peaks[i].peak_dbm, survey_top_peaks[i].snr, kind);
-    ili9341_drawstring_7x13(line, 10, y0 + i * 17);
+    ili9341_drawstring_7x13(survey_line, 10, y0 + i * 17);
   }
 }
 
@@ -305,8 +309,6 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
 #ifdef __UI_OFF__
   if (ui_off) return;
 #endif
-  char line[64];
-
   if (full_redraw) {
     ili9341_set_background(LCD_BG_COLOR);
     ili9341_fill(0, 0, LCD_WIDTH, LCD_HEIGHT);
@@ -321,23 +323,23 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
   ili9341_set_background(LCD_MENU_COLOR);
   ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
   if (running) {
-    plot_printf(line, sizeof(line), "PASS %d/2 [%u/%u]  %s   ", pass, step_idx, step_total, survey_last_file);
+    plot_printf(survey_line, sizeof(survey_line), "PASS %d/2 [%u/%u]  %s   ", pass, step_idx, step_total, survey_last_file);
   } else if (survey_last_file[0]) {
-    plot_printf(line, sizeof(line), "%s: %s (%u z)   ",
+    plot_printf(survey_line, sizeof(survey_line), "%s: %s (%u z)   ",
                 survey_last_aborted ? "ABORT" : "DONE", survey_last_file, zones);
   } else {
-    plot_printf(line, sizeof(line), "READY  Thr:+%udB  Ultra:%s   ",
+    plot_printf(survey_line, sizeof(survey_line), "READY  Thr:+%udB  Ultra:%s   ",
                 rf_survey_cfg.thresh_db, config.ultra ? "ON" : "OFF");
   }
-  ili9341_drawstring_7x13(line, 100, 5);
+  ili9341_drawstring_7x13(survey_line, 100, 5);
 
   // Info line
   ili9341_set_background(LCD_BG_COLOR);
   ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
   uint32_t mhz = (uint32_t)(f_cur / 1000000ULL);
-  plot_printf(line, sizeof(line), "F:%4uMHz RBW:%3u.%uk NF:%4.0fdBm Zones:%2u   ",
+  plot_printf(survey_line, sizeof(survey_line), "F:%4uMHz RBW:%3u.%uk NF:%4.0fdBm Zones:%2u   ",
               mhz, rbw_hz / 1000, (rbw_hz % 1000) / 100, noise_floor, zones);
-  ili9341_drawstring_7x13(line, 8, 28);
+  ili9341_drawstring_7x13(survey_line, 8, 28);
 
   // Spectrum plot area
   const int px = 10, py = 46, pw = LCD_WIDTH - 20, ph = 122;
@@ -522,6 +524,7 @@ void rf_survey_run(bool from_console)
   bool aborted = false;
   survey_zone_count = 0;
   survey_top_count = 0;
+  survey_has_plot = false;
 
   // Write metadata header
   {
@@ -633,6 +636,11 @@ void rf_survey_run(bool from_console)
       break;
     }
 
+    survey_has_plot = true;
+    survey_last_nf = noise_floor;
+    survey_last_freq = seg_stop;
+    survey_last_rbw = rbw1_hz;
+
     if (!from_console) {
       survey_draw_dashboard(1, s + 1, total_segs, seg_stop, rbw1_hz, noise_floor, survey_zone_count, false, true, true);
       survey_draw_top_peaks();
@@ -675,6 +683,17 @@ void rf_survey_run(bool from_console)
         }
 
         last_nf = survey_estimate_noise_floor(measured[TRACE_TEMP], POINTS_COUNT);
+        // Refine top peak list with high-resolution Pass 2 frequency/level
+        uint16_t best_i = 0;
+        for (uint16_t i = 1; i < POINTS_COUNT; i++) {
+          if (measured[TRACE_STORED][i] > measured[TRACE_STORED][best_i])
+            best_i = i;
+        }
+        float p2_snr = measured[TRACE_STORED][best_i] - last_nf;
+        if (p2_snr >= (float)rf_survey_cfg.thresh_db) {
+          survey_record_top_peak(getFrequency(best_i), measured[TRACE_STORED][best_i],
+                                 measured[TRACE_TEMP][best_i], p2_snr);
+        }
         if (!survey_write_trace_csv(rbw2_hz, 2, z + 1, last_nf)) {
           aborted = true;
           break;
@@ -683,8 +702,15 @@ void rf_survey_run(bool from_console)
       }
       if (aborted) break;
 
-      if (!from_console)
+      survey_has_plot = true;
+      survey_last_nf = last_nf;
+      survey_last_freq = ze;
+      survey_last_rbw = rbw2_hz;
+
+      if (!from_console) {
         survey_draw_dashboard(2, z + 1, survey_zone_count, ze, rbw2_hz, last_nf, survey_zone_count, false, true, true);
+        survey_draw_top_peaks();
+      }
     }
   }
 
@@ -730,16 +756,21 @@ void rf_survey_ui(void)
 
     if (evt == 2) { // Jog click -> immediate scan
       rf_survey_run(false);
-      survey_draw_dashboard(0, 1, 1, minFreq, 0, -100.0f, survey_zone_count, true, true, false);
+      if (operation_requested & OP_CONSOLE) break;
+      survey_draw_dashboard(0, 1, 1, survey_last_freq, survey_last_rbw, survey_last_nf,
+                            survey_zone_count, true, survey_has_plot, false);
       survey_draw_top_peaks();
       continue;
     }
 
-    if (evt == 1 && ty >= SB_BTN_Y - 6) {
+    if (evt == 1 && ty >= SB_BTN_Y - 6 && tx >= 0 && tx < LCD_WIDTH) {
       int btn = (tx - 2) / (SB_BTN_W + SB_BTN_GAP);
+      if (btn < 0) btn = 0;
       if (btn == 0) { // SCAN
         rf_survey_run(false);
-        survey_draw_dashboard(0, 1, 1, minFreq, 0, -100.0f, survey_zone_count, true, true, false);
+        if (operation_requested & OP_CONSOLE) break;
+        survey_draw_dashboard(0, 1, 1, survey_last_freq, survey_last_rbw, survey_last_nf,
+                              survey_zone_count, true, survey_has_plot, false);
         survey_draw_top_peaks();
       } else if (btn == 1) { // RANGE
         rf_survey_cfg.range_mode = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL)
