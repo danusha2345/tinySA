@@ -295,7 +295,7 @@ void rf_survey_run(bool from_console)
   freq_t f_min, f_max;
   if (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) {
     f_min = (minFreq < 100000ULL) ? 100000ULL : minFreq;
-    freq_t ultra_cap = setting.ultra ? 7300000000ULL : 900000000ULL;
+    freq_t ultra_cap = config.ultra ? 7300000000ULL : 900000000ULL;
     f_max = (maxFreq > ultra_cap) ? ultra_cap : maxFreq;
   } else {
     f_min = get_sweep_frequency(ST_START);
@@ -303,7 +303,7 @@ void rf_survey_run(bool from_console)
   }
   if (f_max <= f_min) {
     f_min = 100000ULL;
-    f_max = setting.ultra ? 7300000000ULL : 900000000ULL;
+    f_max = config.ultra ? 7300000000ULL : 900000000ULL;
   }
 
   // Clear pending UI touch/button flags so sweep(true) does not abort immediately
