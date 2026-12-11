@@ -2814,7 +2814,7 @@ VNA_SHELL_FUNCTION(cmd_survey)
     else if (strcmp(argv[i], "both") == 0) rf_survey_cfg.detect_mode = SURVEY_DET_AVG_PEAK;
     else if (strncmp(argv[i], "avg=", 4) == 0) {
       int v = my_atoi(argv[i] + 4);
-      if (v >= 1 && v <= 16) rf_survey_cfg.avg_count = (uint8_t)v;
+      if (v >= 1 && v <= 32) rf_survey_cfg.avg_count = (uint8_t)v;
     } else if (strncmp(argv[i], "thr=", 4) == 0) {
       int v = my_atoi(argv[i] + 4);
       if (v >= 3 && v <= 40) rf_survey_cfg.thresh_db = (uint8_t)v;

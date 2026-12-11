@@ -12,7 +12,7 @@ typedef struct {
 
 rf_survey_cfg_t rf_survey_cfg = {
   .range_mode = SURVEY_RANGE_FULL,
-  .avg_count = 4,
+  .avg_count = 8,
   .thresh_db = 10,
   .profile = SURVEY_PROF_BALANCED,
   .detect_mode = SURVEY_DET_AVG_PEAK,
@@ -462,7 +462,7 @@ void rf_survey_run(bool from_console)
 
   // ---------------- PASS 2: Adaptive Detailed Zones ----------------
   if (!aborted && survey_zone_count > 0) {
-    uint8_t p2_avg = (rf_survey_cfg.avg_count > 4) ? 4 : rf_survey_cfg.avg_count;
+    uint8_t p2_avg = (rf_survey_cfg.avg_count > 8) ? 8 : rf_survey_cfg.avg_count;
     if (!from_console)
       survey_draw_progress(2, 0, survey_zone_count, survey_zones[0].start, 0, -100.0f, survey_zone_count, true, false);
     else

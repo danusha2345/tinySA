@@ -5500,6 +5500,7 @@ static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
       if (rf_survey_cfg.avg_count == 1) rf_survey_cfg.avg_count = 4;
       else if (rf_survey_cfg.avg_count == 4) rf_survey_cfg.avg_count = 8;
       else if (rf_survey_cfg.avg_count == 8) rf_survey_cfg.avg_count = 16;
+      else if (rf_survey_cfg.avg_count == 16) rf_survey_cfg.avg_count = 32;
       else rf_survey_cfg.avg_count = 1;
       break;
     case 2:
