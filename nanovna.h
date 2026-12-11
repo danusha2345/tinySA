@@ -111,6 +111,7 @@
 #define __SD_FILE_BROWSER__
 #define __USE_USB_MSC__           // USB DISK mode: SD card as USB mass storage next to the USB serial port
 #define __SD_FIRMWARE_UPDATE__    // Install a firmware .bin from the SD card (fw_update.c)
+#define __RF_SURVEY__             // Dual-pass adaptive RF spectrum survey to SD card
 #define __CAPTURE_RLE8__          // capture with an argument sends the screen RLE8 compressed (NanoVNA-D format)
 #define __REFRESH_RLE__           // refresh rle: remote desktop pushes RLE8 compressed, the waterfall as a scroll
 #define __LCD_BRIGHTNESS__        // LCD or hardware allow change brightness, add menu item for this
@@ -1764,7 +1765,10 @@ void handle_touch_interrupt(void);
 void touch_cal_exec(void);
 void touch_draw_test(void);
 void enter_dfu(void);
+#ifdef __RF_SURVEY__
 bool ui_survey_abort_requested(void);
+int ui_survey_poll_input(int *tx, int *ty);
+#endif
 
 #ifdef TINYSA4
 extern char range_text[20];

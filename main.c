@@ -2796,12 +2796,12 @@ VNA_SHELL_FUNCTION(cmd_usart)
 #include "sa_cmd.c"
 #include "rf_survey.c"
 
-#ifdef TINYSA4
+#ifdef __RF_SURVEY__
 VNA_SHELL_FUNCTION(cmd_survey)
 {
   for (int i = 0; i < argc; i++) {
     if (strcmp(argv[i], "help") == 0 || strcmp(argv[i], "?") == 0) {
-      usage_printf("survey [full|span] [fast|bal|deep] [avg|peak|both] [avg=1..16] [thr=6..20]\r\n");
+      usage_printf("survey [full|span] [fast|bal|deep] [uni|adp] [avg=1..32] [thr=6..20]\r\n");
       return;
     }
     if (strcmp(argv[i], "full") == 0) rf_survey_cfg.range_mode = SURVEY_RANGE_FULL;
@@ -2809,6 +2809,8 @@ VNA_SHELL_FUNCTION(cmd_survey)
     else if (strcmp(argv[i], "fast") == 0) rf_survey_cfg.profile = SURVEY_PROF_FAST;
     else if (strcmp(argv[i], "bal") == 0) rf_survey_cfg.profile = SURVEY_PROF_BALANCED;
     else if (strcmp(argv[i], "deep") == 0) rf_survey_cfg.profile = SURVEY_PROF_DEEP;
+    else if (strcmp(argv[i], "uni") == 0) rf_survey_cfg.avg_mode = SURVEY_AVG_UNIFORM;
+    else if (strcmp(argv[i], "adp") == 0) rf_survey_cfg.avg_mode = SURVEY_AVG_ADAPTIVE;
     else if (strcmp(argv[i], "avg") == 0) rf_survey_cfg.detect_mode = SURVEY_DET_AVG_ONLY;
     else if (strcmp(argv[i], "peak") == 0) rf_survey_cfg.detect_mode = SURVEY_DET_PEAK_ONLY;
     else if (strcmp(argv[i], "both") == 0) rf_survey_cfg.detect_mode = SURVEY_DET_AVG_PEAK;
@@ -2863,7 +2865,7 @@ static const VNAShellCommand commands[] =
     {"hop"         , cmd_hop         , CMD_WAIT_MUTEX},
 #endif
     {"scanraw"     , cmd_scanraw     , CMD_WAIT_MUTEX | CMD_BINARY},
-#ifdef TINYSA4
+#ifdef __RF_SURVEY__
     {"survey"      , cmd_survey      , CMD_WAIT_MUTEX},
 #endif
     {"abort"       , cmd_abort       , 0},

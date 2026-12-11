@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#ifdef TINYSA4
+#ifdef __RF_SURVEY__
 
 enum {
   SURVEY_RANGE_FULL = 0,
@@ -12,9 +12,9 @@ enum {
 };
 
 enum {
-  SURVEY_PROF_FAST = 0,     // Pass1 RBW 600k, Pass2 RBW 30k
-  SURVEY_PROF_BALANCED = 1, // Pass1 RBW 300k, Pass2 RBW 10k
-  SURVEY_PROF_DEEP = 2,     // Pass1 RBW 100k, Pass2 RBW 3k
+  SURVEY_PROF_FAST = 0,     // Pass1 RBW 600k, Pass2 3k..30k (wide -> 100k)
+  SURVEY_PROF_BALANCED = 1, // Pass1 RBW 300k, Pass2 1k..10k (wide -> 30k)
+  SURVEY_PROF_DEEP = 2,     // Pass1 RBW 100k, Pass2 200Hz..3k (wide -> 10k)
 };
 
 enum {
@@ -23,17 +23,24 @@ enum {
   SURVEY_DET_PEAK_ONLY = 2,
 };
 
+enum {
+  SURVEY_AVG_UNIFORM = 0,   // Same avg_count on every Pass 1 segment (uniform noise floor)
+  SURVEY_AVG_ADAPTIVE = 1,  // Early-stop empty segments after 2 sweeps (2-3x faster)
+};
+
 typedef struct {
   uint8_t range_mode;   // SURVEY_RANGE_FULL or SURVEY_RANGE_SPAN
-  uint8_t avg_count;    // 1, 4, 8, 16
+  uint8_t avg_count;    // 1, 4, 8, 16, 32
   uint8_t thresh_db;    // 6, 10, 15, 20 dB above local noise floor
   uint8_t profile;      // SURVEY_PROF_FAST / BALANCED / DEEP
   uint8_t detect_mode;  // SURVEY_DET_AVG_PEAK / AVG_ONLY / PEAK_ONLY
+  uint8_t avg_mode;     // SURVEY_AVG_UNIFORM / SURVEY_AVG_ADAPTIVE
 } rf_survey_cfg_t;
 
 extern rf_survey_cfg_t rf_survey_cfg;
 
 void rf_survey_run(bool from_console);
+void rf_survey_ui(void);
 
-#endif // TINYSA4
+#endif // __RF_SURVEY__
 #endif // __RF_SURVEY_H__

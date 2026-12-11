@@ -520,6 +520,7 @@ touch_wait_release(void)
   }
 }
 
+#ifdef __RF_SURVEY__
 bool
 ui_survey_abort_requested(void)
 {
@@ -533,6 +534,22 @@ ui_survey_abort_requested(void)
     return true;
   return false;
 }
+
+int
+ui_survey_poll_input(int *tx, int *ty)
+{
+  if (operation_requested & OP_CONSOLE)
+    return 3;
+  if (btn_check() & EVT_BUTTON_SINGLE_CLICK)
+    return 2;
+  if (touch_check() == EVT_TOUCH_PRESSED) {
+    touch_position(tx, ty);
+    touch_wait_release();
+    return 1;
+  }
+  return 0;
+}
+#endif
 #if 0
 static inline void
 touch_wait_pressed(void)
@@ -5458,13 +5475,12 @@ static const menuitem_t menu_measure_noise_figure[] =
 };
 #endif
 
-#ifdef TINYSA4
+#ifdef __RF_SURVEY__
 static UI_FUNCTION_CALLBACK(menu_rf_survey_start_cb)
 {
   (void)data;
   touch_wait_release();
-  rf_survey_run(false);
-  ui_mode_normal();
+  rf_survey_ui();
 }
 
 static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
@@ -5487,6 +5503,9 @@ static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
       case 4:
         b->param_1.text = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
                           (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? "PEAK" : "AVG+PK";
+        break;
+      case 5:
+        b->param_1.text = (rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE) ? "ADAPT" : "UNIF";
         break;
     }
     return;
@@ -5515,13 +5534,18 @@ static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
     case 4:
       rf_survey_cfg.detect_mode = (rf_survey_cfg.detect_mode + 1) % 3;
       break;
+    case 5:
+      rf_survey_cfg.avg_mode = (rf_survey_cfg.avg_mode == SURVEY_AVG_UNIFORM)
+                                 ? SURVEY_AVG_ADAPTIVE : SURVEY_AVG_UNIFORM;
+      break;
   }
 }
 
 static const menuitem_t menu_rf_survey[] = {
-  { MT_CALLBACK,     0, "START\nSURVEY",     menu_rf_survey_start_cb },
+  { MT_CALLBACK,     0, "OPEN\nSURVEY",      menu_rf_survey_start_cb },
   { MT_ADV_CALLBACK, 0, "RANGE\n%s",         menu_rf_survey_opt_acb },
   { MT_ADV_CALLBACK, 1, "AVERAGE\n%ux",      menu_rf_survey_opt_acb },
+  { MT_ADV_CALLBACK, 5, "AVG MODE\n%s",      menu_rf_survey_opt_acb },
   { MT_ADV_CALLBACK, 2, "THRESH\n+%udB",     menu_rf_survey_opt_acb },
   { MT_ADV_CALLBACK, 3, "PROFILE\n%s",       menu_rf_survey_opt_acb },
   { MT_ADV_CALLBACK, 4, "DETECT\n%s",        menu_rf_survey_opt_acb },
@@ -5548,7 +5572,7 @@ static const menuitem_t menu_measure2[] = {
 #ifdef __FFT_DECONV__
   { MT_ADV_CALLBACK,            M_DECONV,  "DECONV",         menu_measure_acb},
 #endif
-#ifdef TINYSA4
+#ifdef __RF_SURVEY__
   { MT_SUBMENU,                 0,         "RF\nSURVEY",     menu_rf_survey},
 #endif
   { MT_NONE,   0, NULL, menu_back} // next-> menu_back
