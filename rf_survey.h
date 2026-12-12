@@ -31,12 +31,15 @@ enum {
 
 typedef struct {
   uint8_t range_mode;   // SURVEY_RANGE_FULL or SURVEY_RANGE_SPAN
-  uint8_t avg_count;    // 1, 4, 8, 16, 32
-  uint8_t thresh_db;    // 6, 10, 15, 20 dB above local noise floor
-  uint8_t profile;      // SURVEY_PROF_FAST / BALANCED / DEEP
+  uint8_t avg_count;    // 0 (INF), 1, 4, 8, 16, 32, 64
+  uint8_t thresh_db;    // 3, 6, 10, 15, 20 dB above local noise floor
+  uint8_t profile;      // SURVEY_PROF_FAST / BALANCED / DEEP / SENS
   uint8_t detect_mode;  // SURVEY_DET_AVG_PEAK / AVG_ONLY / PEAK_ONLY
   uint8_t avg_mode;     // SURVEY_AVG_UNIFORM / SURVEY_AVG_ADAPTIVE
   uint8_t spur_removal; // 0 = OFF, 1 = ON (suppress internal spurs during survey)
+  uint8_t p2_max_avg;   // 1, 2, 4, 8 (max averaging passes on Pass 2)
+  uint8_t p2_max_chunks;// 1, 2, 3, 5 (max sub-chunks per wide zone on Pass 2)
+  uint8_t force_lna;    // 0 = AUTO (keep current), 1 = force LNA ON during survey
 } rf_survey_cfg_t;
 
 extern rf_survey_cfg_t rf_survey_cfg;
