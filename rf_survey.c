@@ -394,6 +394,10 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
     for (int x = 0; x < pw; x++) {
       uint16_t idx = (uint16_t)(((uint32_t)x * POINTS_COUNT) / (uint32_t)pw);
       if (idx >= POINTS_COUNT) idx = POINTS_COUNT - 1;
+      if (use_ov && survey_ov_avg[idx] == -128) {
+        prev_y_av = -1;
+        continue;
+      }
       float pk = use_ov ? (float)survey_ov_pk[idx] : measured[TRACE_STORED][idx];
       float av = use_ov ? (float)survey_ov_avg[idx] : measured[TRACE_TEMP][idx];
 
@@ -741,11 +745,16 @@ void rf_survey_run(bool from_console)
     // Accumulate into full-range 450-bin overview (so final screen shows entire spectrum!)
     freq_t total_span = f_max - f_min;
     for (uint16_t i = 0; i < POINTS_COUNT; i++) {
-      freq_t f = getFrequency(i);
-      uint16_t oi = (total_span > 0 && f >= f_min)
-                      ? (uint16_t)(((f - f_min) * (POINTS_COUNT - 1)) / total_span)
-                      : 0;
-      if (oi >= POINTS_COUNT) oi = POINTS_COUNT - 1;
+      uint16_t oi;
+      if (total_segs == 1) {
+        oi = i;
+      } else {
+        freq_t f = getFrequency(i);
+        oi = (total_span > 0 && f >= f_min)
+               ? (uint16_t)(((f - f_min) * (POINTS_COUNT - 1) + (total_span >> 1)) / total_span)
+               : 0;
+        if (oi >= POINTS_COUNT) oi = POINTS_COUNT - 1;
+      }
       int av_i = (int)measured[TRACE_TEMP][i];
       int pk_i = (int)measured[TRACE_STORED][i];
       if (av_i < -127) av_i = -127;
@@ -764,6 +773,28 @@ void rf_survey_run(bool from_console)
 
     if (!from_console) {
       survey_draw_dashboard(1, s + 1, total_segs, seg_stop, rbw1_hz, noise_floor, survey_zone_count, false, true, true);
+    }
+  }
+
+  // Fill any single-bin rounding gaps in the 450-bin overview so the plot is a smooth line
+  if (survey_has_overview) {
+    uint16_t last_valid = POINTS_COUNT;
+    for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+      if (survey_ov_avg[i] != -128) last_valid = i;
+    }
+    if (last_valid < POINTS_COUNT) {
+      for (uint16_t i = 1; i <= last_valid; i++) {
+        if (survey_ov_avg[i] == -128 && survey_ov_avg[i - 1] != -128) {
+          survey_ov_avg[i] = survey_ov_avg[i - 1];
+          survey_ov_pk[i] = survey_ov_pk[i - 1];
+        }
+      }
+      for (int i = (int)last_valid - 1; i >= 0; i--) {
+        if (survey_ov_avg[i] == -128 && survey_ov_avg[i + 1] != -128) {
+          survey_ov_avg[i] = survey_ov_avg[i + 1];
+          survey_ov_pk[i] = survey_ov_pk[i + 1];
+        }
+      }
     }
   }
 
