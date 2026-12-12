@@ -19,6 +19,14 @@ enthusiast.
 
 This repository contains source of tinySA firmware.
 
+## Fork Feature: Dual-Pass Adaptive RF Survey (`tinySA Ultra / Ultra+ ZS-407`)
+
+This fork adds a standalone **Dual-Pass Adaptive RF Survey** mode (`MEASURE → MORE → RF SURVEY → OPEN SURVEY`) with direct MicroSD CSV logging, full-range overview display, interactive `START/STOP` frequency buttons, a dedicated **`SETUP`** fine-settings tab (`AVG MODE`, `DETECT`, `THRESH`, `SPUR REMOVAL`, `PASS 2 AVG`, `PASS 2 CHUNKS`, `LNA FORCE`), `SENS` max-sensitivity profile (`LNA ON`, `0 dB`, `200 Hz` RBW, `4σ` CFAR), and `AVG: INF` live integration.
+
+* **Full documentation & settings reference:** [doc/RF_SURVEY.md](doc/RF_SURVEY.md)
+* **PC visualizer & baseline diff script:** [python/rf_survey_plot.py](python/rf_survey_plot.py)
+* **Prebuilt firmware (`.bin` / `.hex`):** [GitHub Releases](https://github.com/danusha2345/tinySA/releases)
+
 # Support
 
 General tinySA support questions should be posted here: https://groups.io/g/tinysa/messages
