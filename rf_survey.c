@@ -312,11 +312,12 @@ static void survey_draw_top_peaks(void)
   const int y0 = 186;
   ili9341_set_background(LCD_BG_COLOR);
   ili9341_fill(6, y0, LCD_WIDTH - 12, 74);
-  ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
+  ili9341_set_foreground(LCD_FG_COLOR);
 
   if (survey_top_count == 0) {
     ili9341_drawstring_7x13("Tap START/STOP above to set span, or RANGE:FULL", 10, y0 + 8);
-    ili9341_drawstring_7x13("Tap SCAN or Click Jog to start survey", 10, y0 + 28);
+    ili9341_set_foreground(LCD_TRACE_1_COLOR);
+    ili9341_drawstring_7x13("Tap SCAN or Click Jog to start survey", 10, y0 + 30);
     return;
   }
 
@@ -371,7 +372,7 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
   ili9341_set_background(LCD_BG_COLOR);
   ili9341_fill(0, 25, LCD_WIDTH, 20);
   if (running) {
-    ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
+    ili9341_set_foreground(LCD_FG_COLOR);
     uint32_t mhz = (uint32_t)(f_cur / 1000000ULL);
     plot_printf(survey_line, sizeof(survey_line), "F:%4uMHz RBW:%3u.%uk NF:%4.0fdBm Z:%2u",
                 mhz, rbw_hz / 1000, (rbw_hz % 1000) / 100, noise_floor, zones);
@@ -892,18 +893,22 @@ void rf_survey_ui(void)
   if (!survey_has_file)
     survey_last_file[0] = '\0';
   pause_sweep();
+  redraw_request = 0;
   survey_draw_dashboard(0, 0, 1, survey_last_freq, survey_last_rbw, survey_last_nf,
                         survey_zone_count, true, survey_has_plot, false);
   survey_draw_top_peaks();
 
+  bool exit_by_console = false;
   while (1) {
 #ifdef __WATCHDOG__
     wdgReset(&WDGD1);
 #endif
     int tx = 0, ty = 0;
     int evt = ui_survey_poll_input(&tx, &ty);
-    if (evt == 3) // USB console command arrived
+    if (evt == 3) { // USB console command arrived (e.g. capture)
+      exit_by_console = true;
       break;
+    }
 
     if (evt == 2) { // Jog click -> immediate scan
       rf_survey_run(false);
@@ -971,9 +976,13 @@ void rf_survey_ui(void)
     chThdSleepMilliseconds(30);
   }
 
-  dirty = true;
-  resume_sweep();
-  ui_mode_normal();
+  if (!exit_by_console) {
+    dirty = true;
+    resume_sweep();
+    ui_mode_normal();
+  } else {
+    redraw_request = 0;
+  }
 }
 
 #endif // __RF_SURVEY__
