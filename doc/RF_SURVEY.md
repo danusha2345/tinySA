@@ -37,7 +37,7 @@ Open via: **`MEASURE` → `MORE` → `RF SURVEY` → `OPEN SURVEY`**
 
 | Profile | Pass 1 Segment | Pass 1 RBW | Pass 2 RBW | Best For |
 | :--- | :---: | :---: | :---: | :--- |
-| **`FAST`** | 250 MHz | up to 600 kHz | 30 – 100 kHz | Rapid full-band recon (`0.1 – 7.3 GHz` in ~2–4 min) |
+| **`FAST`** | 250 MHz | up to 600 kHz | 30 – 100 kHz *(top 20 zones, 2× avg)* | Rapid full-band recon (`0.1 – 7.3 GHz` in ~1.7 min, `2 – 3 GHz` in ~38 s) |
 | **`BAL`** *(default)* | 125 MHz | up to 300 kHz | 10 – 30 kHz | Balanced speed and channel detail |
 | **`DEEP`** | 45 MHz | up to 100 kHz | 1 – 10 kHz | Detailed band inspection |
 | **`SENS`** | 10 MHz *(auto-capped on >100 MHz)* | 1 – 30 kHz | 200 Hz – 3 kHz | Maximum sensitivity: forces **`LNA ON`**, **`Atten 0 dB`**, and **`4σ` CFAR** threshold |
