@@ -1768,6 +1768,7 @@ void enter_dfu(void);
 #ifdef __RF_SURVEY__
 bool ui_survey_abort_requested(void);
 int ui_survey_poll_input(int *tx, int *ty);
+void ui_survey_edit_freq(bool is_start);
 #endif
 
 #ifdef TINYSA4

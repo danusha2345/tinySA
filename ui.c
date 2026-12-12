@@ -549,6 +549,13 @@ ui_survey_poll_input(int *tx, int *ty)
   }
   return 0;
 }
+
+void
+ui_survey_edit_freq(bool is_start)
+{
+  ui_mode_keypad(is_start ? KM_START : KM_STOP);
+  operation_requested = OP_NONE;
+}
 #endif
 #if 0
 static inline void
