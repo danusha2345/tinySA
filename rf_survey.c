@@ -17,16 +17,19 @@ rf_survey_cfg_t rf_survey_cfg = {
   .profile = SURVEY_PROF_BALANCED,
   .detect_mode = SURVEY_DET_AVG_PEAK,
   .avg_mode = SURVEY_AVG_UNIFORM,
-  .spur_removal = 1,
+  .spur_removal = 0,
 };
 
 static survey_zone_t __attribute__((section(".ram4"))) survey_zones[SURVEY_MAX_ZONES];
 static uint16_t survey_zone_count = 0;
+static int8_t __attribute__((section(".ram4"))) survey_ov_avg[POINTS_COUNT];
+static int8_t __attribute__((section(".ram4"))) survey_ov_pk[POINTS_COUNT];
 static char __attribute__((section(".ram4"))) survey_last_file[32];
 static char __attribute__((section(".ram4"))) survey_line[64];
 static bool survey_has_file = false;
 static bool survey_last_aborted = false;
 static bool survey_has_plot = false;
+static bool survey_has_overview = false;
 static float survey_last_nf = -100.0f;
 static freq_t survey_last_freq = 0;
 static uint32_t survey_last_rbw = 0;
@@ -320,10 +323,12 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
   }
 
   if (draw_plot) {
+    bool use_ov = (!running && survey_has_overview);
     float vmin = noise_floor - 10.0f;
     float vmax = vmin + 80.0f;
     for (uint16_t i = 0; i < POINTS_COUNT; i++) {
-      if (measured[TRACE_STORED][i] > vmax) vmax = measured[TRACE_STORED][i];
+      float pk_i = use_ov ? (float)survey_ov_pk[i] : measured[TRACE_STORED][i];
+      if (pk_i > vmax) vmax = pk_i;
     }
     float span_db = vmax - vmin;
     if (span_db < 20.0f) span_db = 20.0f;
@@ -340,8 +345,8 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
     for (int x = 0; x < pw; x++) {
       uint16_t idx = (uint16_t)(((uint32_t)x * POINTS_COUNT) / (uint32_t)pw);
       if (idx >= POINTS_COUNT) idx = POINTS_COUNT - 1;
-      float pk = measured[TRACE_STORED][idx];
-      float av = measured[TRACE_TEMP][idx];
+      float pk = use_ov ? (float)survey_ov_pk[idx] : measured[TRACE_STORED][idx];
+      float av = use_ov ? (float)survey_ov_avg[idx] : measured[TRACE_TEMP][idx];
 
       int y_pk = py + ph - 2 - (int)(((pk - vmin) / span_db) * (float)(ph - 4));
       int y_av = py + ph - 2 - (int)(((av - vmin) / span_db) * (float)(ph - 4));
@@ -434,10 +439,6 @@ void rf_survey_run(bool from_console)
   }
 #endif
 
-  freq_t seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
-                    (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL :
-                    (rf_survey_cfg.profile == SURVEY_PROF_SENS) ?  10000000ULL : 125000000ULL;
-
   freq_t f_min, f_max;
   if (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) {
     f_min = (minFreq < 100000ULL) ? 100000ULL : minFreq;
@@ -451,6 +452,13 @@ void rf_survey_run(bool from_console)
     f_min = 100000ULL;
     f_max = config.ultra ? 7300000000ULL : 900000000ULL;
   }
+
+  freq_t seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
+                    (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL :
+                    (rf_survey_cfg.profile == SURVEY_PROF_SENS) ?  10000000ULL : 125000000ULL;
+  // Prevent SENS from splitting a wide span into 100+ segments
+  if (rf_survey_cfg.profile == SURVEY_PROF_SENS && (f_max - f_min) > 100000000ULL)
+    seg_span = (f_max - f_min) / 10;
 
   operation_requested = OP_NONE;
   pause_sweep();
@@ -505,6 +513,11 @@ void rf_survey_run(bool from_console)
   bool aborted = false;
   survey_zone_count = 0;
   survey_has_plot = false;
+  survey_has_overview = false;
+  for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+    survey_ov_avg[i] = -128;
+    survey_ov_pk[i] = -128;
+  }
 
   // Write metadata header
   {
@@ -676,6 +689,25 @@ void rf_survey_run(bool from_console)
       break;
     }
 
+    // Accumulate into full-range 450-bin overview (so final screen shows entire spectrum!)
+    freq_t total_span = f_max - f_min;
+    for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+      freq_t f = getFrequency(i);
+      uint16_t oi = (total_span > 0 && f >= f_min)
+                      ? (uint16_t)(((f - f_min) * (POINTS_COUNT - 1)) / total_span)
+                      : 0;
+      if (oi >= POINTS_COUNT) oi = POINTS_COUNT - 1;
+      int av_i = (int)measured[TRACE_TEMP][i];
+      int pk_i = (int)measured[TRACE_STORED][i];
+      if (av_i < -127) av_i = -127;
+      if (av_i > 120) av_i = 120;
+      if (pk_i < -127) pk_i = -127;
+      if (pk_i > 120) pk_i = 120;
+      if ((int8_t)av_i > survey_ov_avg[oi]) survey_ov_avg[oi] = (int8_t)av_i;
+      if ((int8_t)pk_i > survey_ov_pk[oi]) survey_ov_pk[oi] = (int8_t)pk_i;
+    }
+    survey_has_overview = true;
+
     survey_has_plot = true;
     survey_last_nf = noise_floor;
     survey_last_freq = seg_stop;
@@ -689,7 +721,7 @@ void rf_survey_run(bool from_console)
   // ---------------- PASS 2: Strongest Zones First ----------------
   if (!aborted && survey_zone_count > 0) {
     survey_sort_zones_by_snr();
-    uint8_t p2_avg = (rf_survey_cfg.avg_count > 8) ? 8 : rf_survey_cfg.avg_count;
+    uint8_t p2_avg = (rf_survey_cfg.avg_count > 4) ? 4 : rf_survey_cfg.avg_count;
     if (!from_console)
       survey_draw_dashboard(2, 0, survey_zone_count, survey_zones[0].start, 0, -100.0f, survey_zone_count, false, false, true);
     else
@@ -700,15 +732,23 @@ void rf_survey_run(bool from_console)
       freq_t ze = survey_zones[z].stop;
       if (ze <= zs) continue;
 
-      uint32_t rbw2_x10 = survey_pick_rbw_x10(ze - zs, 2, rf_survey_cfg.profile);
+      freq_t z_span = ze - zs;
+      // Cap Pass 2 to at most 3 sub-chunks per zone so wide LTE/Wi-Fi bands don't stall
+      freq_t sub_span = z_span;
+      uint32_t rbw2_x10 = survey_pick_rbw_x10(z_span, 2, rf_survey_cfg.profile);
+      uint32_t rbw2_hz = rbw2_x10 * 100;
+      freq_t max_p2_span = (freq_t)(POINTS_COUNT - 1) * (freq_t)(rbw2_hz / 2);
+      if (max_p2_span < 200000ULL) max_p2_span = 200000ULL;
+      if (z_span > max_p2_span * 3ULL) {
+        max_p2_span = (z_span + 2ULL) / 3ULL;
+        rbw2_x10 = survey_pick_rbw_x10(max_p2_span, 1, rf_survey_cfg.profile);
+        rbw2_hz = rbw2_x10 * 100;
+      }
       if (rbw2_x10 != last_rbw_x10) {
         set_RBW(rbw2_x10);
         last_rbw_x10 = rbw2_x10;
       }
-      uint32_t rbw2_hz = rbw2_x10 * 100;
-
-      freq_t max_p2_span = (freq_t)(POINTS_COUNT - 1) * (freq_t)(rbw2_hz / 2);
-      if (max_p2_span < 200000ULL) max_p2_span = 200000ULL;
+      (void)sub_span;
 
       float last_nf = -100.0f;
       freq_t cur = zs;
