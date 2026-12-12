@@ -20,7 +20,7 @@ Scanning the full `100 kHz – 7.3 GHz` range of the **tinySA Ultra+ (ZS-407)** 
 `MEASURE` → `MORE` → `RF SURVEY`
 * **`OPEN SURVEY`** — opens the full-screen interactive RF Survey dashboard.
 * **`RANGE`**: `FULL` (`100 kHz – 7.3 GHz` with Ultra enabled, or `100 kHz – 900 MHz` in Normal mode) / `SPAN` (current `START–STOP`).
-* **`AVERAGE`**: `1x` / `4x` / `8x` (default) / `16x` / `32x`.
+* **`AVERAGE`**: `1x` / `4x` / `8x` (default) / `16x` / `32x` / `64x` / `INF` (continuous live integration until Stop).
 * **`AVG MODE`**:
   * `UNIF` (default) — identical `avg_count` on every Pass 1 segment for a uniform noise floor and consistent `Peak` envelope.
   * `ADAPT` — early-stops clearly empty segments (`SNR < thresh - 3 dB`) after 2 sweeps for 2–3× faster field recon.
@@ -29,17 +29,16 @@ Scanning the full `100 kHz – 7.3 GHz` range of the **tinySA Ultra+ (ZS-407)** 
   * `FAST`: Pass 1 up to `600 kHz` (250 MHz/seg), Pass 2 `3–30 kHz` (`100 kHz` for wide `>10 MHz` bands).
   * `BAL` (default): Pass 1 up to `300 kHz` (125 MHz/seg), Pass 2 `1–10 kHz` (`30 kHz` for wide bands).
   * `DEEP`: Pass 1 up to `100 kHz` (45 MHz/seg), Pass 2 `200 Hz–3 kHz` (`10 kHz` for wide bands).
+  * `SENS` (Max Sensitivity): auto-enables `LNA ON` & `Atten 0 dB` (restored on exit), `RBW1` down to `1 kHz`, `RBW2` down to `200 Hz`, and `4σ` CFAR statistical detection threshold.
 * **`DETECT`**: `AVG+PK` (default, catches both continuous carriers and short bursts) / `AVG` / `PEAK`.
 
 ### Interactive Dashboard (`rf_survey_ui`)
 * Remains open after each scan for rapid walk-testing (point-by-point measurements).
 * **Top header touch:** tap left/middle (`Thr:+10dB`) to cycle detection threshold (`+6 / +10 / +15 / +20 dB`), tap right (`Spur:ON`) to toggle internal spur removal during survey.
-* **Bottom touch bar (6 buttons):** `[SCAN / STOP]`, `[RANGE]`, `[AVG]`, `[MODE]`, `[PROF]`, `[EXIT]`.
+* **Large live spectrum plot (170 px tall):** 1-pixel continuous averaged trace (`Avg`), peak dots (`Peak`), threshold line (`NoiseFloor + Thresh`), and progress bar.
+* **Frequency buttons (`START FREQ` / `STOP FREQ`):** tap either button to open the native frequency keypad and automatically switch to `SPAN` mode.
+* **Bottom touch bar (6 buttons):** `[SCAN / STOP]` (lights up **bright green** while scanning), `[RANGE]`, `[AVG]`, `[MODE]`, `[PROF]`, `[EXIT]`.
 * **Jog wheel click:** immediately starts the next survey (one-handed operation) or aborts a running survey cleanly while saving partial results.
-* **Live display:** 1-pixel continuous averaged trace (`Avg`), peak dots (`Peak`), threshold line (`NoiseFloor + Thresh`), current `RBW` / `NF` / zone count, progress bar, and **TOP-4 strongest signals** with automatic `Peak - Avg` classification:
-  * `[CW]` (`Peak - Avg < 3 dB`) — continuous carrier
-  * `[MOD]` (`3..8 dB`) — modulated / fluctuating signal
-  * `[PLS]` (`> 8 dB`) — impulsive / burst traffic (Wi-Fi, Bluetooth, LoRa, FPV, radar)
 
 ---
 
@@ -70,7 +69,7 @@ Freq_Hz,Avg_dBm,Peak_dBm,RBW_Hz,Pass,Zone_ID,NoiseFloor_dBm
 ## 4. USB Serial Console Command
 
 ```text
-survey [full|span] [fast|bal|deep] [uni|adp] [avg|peak|both] [avg=1..32] [thr=3..40] [spur=0|1]
+survey [full|span] [fast|bal|deep|sens] [uni|adp] [inf] [avg|peak|both] [avg=0..128] [thr=3..40] [spur=0|1]
 survey help
 ```
 
