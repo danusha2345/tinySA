@@ -817,18 +817,16 @@ void rf_survey_run(bool from_console)
           aborted = true;
           break;
         }
+        survey_has_plot = true;
+        survey_last_nf = last_nf;
+        survey_last_freq = sub_end;
+        survey_last_rbw = rbw2_hz;
+        if (!from_console) {
+          survey_draw_dashboard(2, z + 1, survey_zone_count, sub_end, rbw2_hz, last_nf, survey_zone_count, false, true, true);
+        }
         cur = sub_end;
       }
       if (aborted) break;
-
-      survey_has_plot = true;
-      survey_last_nf = last_nf;
-      survey_last_freq = ze;
-      survey_last_rbw = rbw2_hz;
-
-      if (!from_console) {
-        survey_draw_dashboard(2, z + 1, survey_zone_count, ze, rbw2_hz, last_nf, survey_zone_count, false, true, true);
-      }
     }
   }
 
