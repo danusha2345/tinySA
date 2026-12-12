@@ -25,6 +25,7 @@ rf_survey_cfg_t rf_survey_cfg = {
   .profile = SURVEY_PROF_BALANCED,
   .detect_mode = SURVEY_DET_AVG_PEAK,
   .avg_mode = SURVEY_AVG_UNIFORM,
+  .spur_removal = 1,
 };
 
 static survey_zone_t __attribute__((section(".ram4"))) survey_zones[SURVEY_MAX_ZONES];
@@ -325,11 +326,13 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
   if (running) {
     plot_printf(survey_line, sizeof(survey_line), "PASS %d/2 [%u/%u]  %s   ", pass, step_idx, step_total, survey_last_file);
   } else if (survey_last_file[0]) {
-    plot_printf(survey_line, sizeof(survey_line), "%s: %s (%u z)   ",
-                survey_last_aborted ? "ABORT" : "DONE", survey_last_file, zones);
+    plot_printf(survey_line, sizeof(survey_line), "%s:%s (%uz) Thr:+%u Spur:%s  ",
+                survey_last_aborted ? "ABT" : "OK", survey_last_file, zones,
+                rf_survey_cfg.thresh_db, rf_survey_cfg.spur_removal ? "ON" : "OFF");
   } else {
-    plot_printf(survey_line, sizeof(survey_line), "READY  Thr:+%udB  Ultra:%s   ",
-                rf_survey_cfg.thresh_db, config.ultra ? "ON" : "OFF");
+    plot_printf(survey_line, sizeof(survey_line), "Thr:+%udB  Spur:%s  Ultra:%s   ",
+                rf_survey_cfg.thresh_db, rf_survey_cfg.spur_removal ? "ON" : "OFF",
+                config.ultra ? "ON" : "OFF");
   }
   ili9341_drawstring_7x13(survey_line, 100, 5);
 
@@ -497,6 +500,10 @@ void rf_survey_run(bool from_console)
   uint8_t old_multi_band = setting.multi_band;
   setting.multi_band = false;
 #endif
+#ifdef __SPUR__
+  uint8_t old_spur = setting.spur_removal;
+  setting.spur_removal = rf_survey_cfg.spur_removal;
+#endif
 
   setting.average[TRACE_ACTUAL] = AV_OFF;
   setting.stored[TRACE_ACTUAL] = false;
@@ -546,12 +553,13 @@ void rf_survey_run(bool from_console)
       "# Threshold_dB: %u\r\n"
       "# DetectMode: %s\r\n"
       "# LNA: %s\r\n"
+      "# SpurRemoval: %s\r\n"
       "# Atten_dB: %d\r\n"
       "# Unit: dBm\r\n"
       "Freq_Hz,Avg_dBm,Peak_dBm,RBW_Hz,Pass,Zone_ID,NoiseFloor_dBm\r\n",
       survey_last_file, f_min, f_max, prof_name,
       rf_survey_cfg.avg_count, avg_mode_s, rf_survey_cfg.thresh_db, det_name,
-      lna_str, atten_db);
+      lna_str, rf_survey_cfg.spur_removal ? "ON" : "OFF", atten_db);
     res = survey_write_buf((char *)spi_buffer, buf - (char *)spi_buffer);
     if (res != FR_OK) { aborted = true; goto close_file; }
   }
@@ -726,6 +734,9 @@ restore:
 #ifdef __BANDS__
   setting.multi_band = old_multi_band;
 #endif
+#ifdef __SPUR__
+  setting.spur_removal = old_spur;
+#endif
   setting.average[TRACE_ACTUAL] = old_avg;
   setting.stored[TRACE_ACTUAL] = old_stored0;
   setting.stored[TRACE_STORED] = old_stored1;
@@ -763,7 +774,18 @@ void rf_survey_ui(void)
       continue;
     }
 
-    if (evt == 1 && ty >= SB_BTN_Y - 6 && tx >= 0 && tx < LCD_WIDTH) {
+    if (evt == 1 && ty <= 28 && tx >= 0 && tx < LCD_WIDTH) {
+      if (tx < 290) { // Tap left/mid header -> cycle Threshold (+6/+10/+15/+20 dB)
+        if (rf_survey_cfg.thresh_db == 6) rf_survey_cfg.thresh_db = 10;
+        else if (rf_survey_cfg.thresh_db == 10) rf_survey_cfg.thresh_db = 15;
+        else if (rf_survey_cfg.thresh_db == 15) rf_survey_cfg.thresh_db = 20;
+        else rf_survey_cfg.thresh_db = 6;
+      } else { // Tap right header -> toggle Spur Removal (ON/OFF)
+        rf_survey_cfg.spur_removal = !rf_survey_cfg.spur_removal;
+      }
+      survey_draw_dashboard(0, 1, 1, survey_last_freq, survey_last_rbw, survey_last_nf,
+                            survey_zone_count, false, false, false);
+    } else if (evt == 1 && ty >= SB_BTN_Y - 6 && tx >= 0 && tx < LCD_WIDTH) {
       int btn = (tx - 2) / (SB_BTN_W + SB_BTN_GAP);
       if (btn < 0) btn = 0;
       if (btn == 0) { // SCAN

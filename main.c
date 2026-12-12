@@ -2820,6 +2820,8 @@ VNA_SHELL_FUNCTION(cmd_survey)
     } else if (strncmp(argv[i], "thr=", 4) == 0) {
       int v = my_atoi(argv[i] + 4);
       if (v >= 3 && v <= 40) rf_survey_cfg.thresh_db = (uint8_t)v;
+    } else if (strncmp(argv[i], "spur=", 5) == 0) {
+      rf_survey_cfg.spur_removal = (argv[i][5] != '0') ? 1 : 0;
     }
   }
   rf_survey_run(true);

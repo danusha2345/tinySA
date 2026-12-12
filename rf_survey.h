@@ -35,6 +35,7 @@ typedef struct {
   uint8_t profile;      // SURVEY_PROF_FAST / BALANCED / DEEP
   uint8_t detect_mode;  // SURVEY_DET_AVG_PEAK / AVG_ONLY / PEAK_ONLY
   uint8_t avg_mode;     // SURVEY_AVG_UNIFORM / SURVEY_AVG_ADAPTIVE
+  uint8_t spur_removal; // 0 = OFF, 1 = ON (suppress internal spurs during survey)
 } rf_survey_cfg_t;
 
 extern rf_survey_cfg_t rf_survey_cfg;
