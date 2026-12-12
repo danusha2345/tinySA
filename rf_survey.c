@@ -431,9 +431,12 @@ static void survey_draw_dashboard(uint8_t pass, uint16_t step_idx, uint16_t step
 }
 
 static bool survey_run_avg_segment(freq_t seg_start, freq_t seg_stop, uint16_t points,
-                                   uint8_t avg_n, bool allow_early_stop)
+                                   uint32_t rbw_x10, uint8_t avg_n, bool allow_early_stop)
 {
+  // CRITICAL: set_frequencies() MUST be called BEFORE set_RBW() so update_rbw()
+  // computes vbwSteps from THIS segment's frequency_step, not a stale wider span!
   set_frequencies(seg_start, seg_stop, points);
+  set_RBW(rbw_x10);
   uint8_t done_n = 0;
   for (uint8_t a = 0; a < avg_n; a++) {
     if (ui_survey_abort_requested() || operation_requested != OP_NONE)
@@ -605,7 +608,6 @@ void rf_survey_run(bool from_console)
   uint16_t total_segs = (uint16_t)(((f_max - f_min) + seg_span - 1) / seg_span);
   if (total_segs == 0) total_segs = 1;
 
-  uint32_t last_rbw_x10 = 0;
   bool allow_early = (rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE);
 
   if (!from_console) {
@@ -619,8 +621,8 @@ void rf_survey_run(bool from_console)
     freq_t int_stop = f_max;
     uint32_t rbw_x10 = survey_pick_rbw_x10(int_stop - f_min, 1, rf_survey_cfg.profile);
     uint32_t rbw_hz = rbw_x10 * 100;
-    set_RBW(rbw_x10);
     set_frequencies(f_min, int_stop, POINTS_COUNT);
+    set_RBW(rbw_x10);
     if (!from_console)
       survey_draw_dashboard(1, 0, 100, f_min, rbw_hz, -100.0f, 0, true, false, true);
     else
@@ -675,13 +677,9 @@ void rf_survey_run(bool from_console)
       seg_stop = f_max;
 
     uint32_t rbw1_x10 = survey_pick_rbw_x10(seg_stop - seg_start, 1, rf_survey_cfg.profile);
-    if (rbw1_x10 != last_rbw_x10) {
-      set_RBW(rbw1_x10);
-      last_rbw_x10 = rbw1_x10;
-    }
     uint32_t rbw1_hz = rbw1_x10 * 100;
 
-    if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rf_survey_cfg.avg_count, allow_early)) {
+    if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rbw1_x10, rf_survey_cfg.avg_count, allow_early)) {
       aborted = true;
       break;
     }
@@ -775,12 +773,18 @@ void rf_survey_run(bool from_console)
     uint8_t p2_cap = (rf_survey_cfg.p2_max_avg > 0) ? rf_survey_cfg.p2_max_avg : 4;
     uint8_t p2_avg = (rf_survey_cfg.avg_count > p2_cap) ? p2_cap : rf_survey_cfg.avg_count;
     uint8_t max_ch = (rf_survey_cfg.p2_max_chunks > 0) ? rf_survey_cfg.p2_max_chunks : 3;
+    uint16_t p2_zones = survey_zone_count;
+    if (rf_survey_cfg.profile == SURVEY_PROF_FAST) {
+      if (p2_zones > 20) p2_zones = 20;
+      if (p2_avg > 2) p2_avg = 2;
+      if (max_ch > 2) max_ch = 2;
+    }
     if (!from_console)
-      survey_draw_dashboard(2, 0, survey_zone_count, survey_zones[0].start, 0, -100.0f, survey_zone_count, false, false, true);
+      survey_draw_dashboard(2, 0, p2_zones, survey_zones[0].start, 0, -100.0f, p2_zones, false, false, true);
     else
-      shell_printf("Pass 2: %u zones (sorted by SNR)\r\n", survey_zone_count);
+      shell_printf("Pass 2: %u/%u zones (sorted by SNR)\r\n", p2_zones, survey_zone_count);
 
-    for (uint16_t z = 0; z < survey_zone_count; z++) {
+    for (uint16_t z = 0; z < p2_zones; z++) {
       freq_t zs = survey_zones[z].start;
       freq_t ze = survey_zones[z].stop;
       if (ze <= zs) continue;
@@ -796,10 +800,6 @@ void rf_survey_run(bool from_console)
         rbw2_x10 = survey_pick_rbw_x10(max_p2_span, 1, rf_survey_cfg.profile);
         rbw2_hz = rbw2_x10 * 100;
       }
-      if (rbw2_x10 != last_rbw_x10) {
-        set_RBW(rbw2_x10);
-        last_rbw_x10 = rbw2_x10;
-      }
 
       float last_nf = -100.0f;
       freq_t cur = zs;
@@ -807,7 +807,7 @@ void rf_survey_run(bool from_console)
         freq_t sub_end = cur + max_p2_span;
         if (sub_end > ze) sub_end = ze;
 
-        if (!survey_run_avg_segment(cur, sub_end, POINTS_COUNT, p2_avg, false)) {
+        if (!survey_run_avg_segment(cur, sub_end, POINTS_COUNT, rbw2_x10, p2_avg, false)) {
           aborted = true;
           break;
         }
@@ -822,7 +822,7 @@ void rf_survey_run(bool from_console)
         survey_last_freq = sub_end;
         survey_last_rbw = rbw2_hz;
         if (!from_console) {
-          survey_draw_dashboard(2, z + 1, survey_zone_count, sub_end, rbw2_hz, last_nf, survey_zone_count, false, true, true);
+          survey_draw_dashboard(2, z + 1, p2_zones, sub_end, rbw2_hz, last_nf, p2_zones, false, true, true);
         }
         cur = sub_end;
       }
