@@ -216,7 +216,7 @@ static void survey_draw_rect_btn(int x, int y, int w, int h, const char *l1, con
 {
   ili9341_set_background(LCD_GRID_COLOR);
   ili9341_fill(x, y, w, h);
-  ili9341_set_background(active ? LCD_MENU_ACTIVE_COLOR : LCD_MENU_COLOR);
+  ili9341_set_background(active ? LCD_BRIGHT_COLOR_GREEN : LCD_MENU_COLOR);
   ili9341_fill(x + 1, y + 1, w - 2, h - 2);
   ili9341_set_foreground(LCD_MENU_TEXT_COLOR);
   ili9341_drawstring_7x13(l1, x + 6, y + 6);
