@@ -5498,7 +5498,8 @@ static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
         break;
       case 3:
         b->param_1.text = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? "FAST" :
-                          (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" : "BAL";
+                          (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" :
+                          (rf_survey_cfg.profile == SURVEY_PROF_SENS) ? "SENS" : "BAL";
         break;
       case 4:
         b->param_1.text = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
@@ -5520,6 +5521,8 @@ static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
       else if (rf_survey_cfg.avg_count == 4) rf_survey_cfg.avg_count = 8;
       else if (rf_survey_cfg.avg_count == 8) rf_survey_cfg.avg_count = 16;
       else if (rf_survey_cfg.avg_count == 16) rf_survey_cfg.avg_count = 32;
+      else if (rf_survey_cfg.avg_count == 32) rf_survey_cfg.avg_count = 64;
+      else if (rf_survey_cfg.avg_count == 64) rf_survey_cfg.avg_count = 0;
       else rf_survey_cfg.avg_count = 1;
       break;
     case 2:
@@ -5529,7 +5532,7 @@ static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)
       else rf_survey_cfg.thresh_db = 6;
       break;
     case 3:
-      rf_survey_cfg.profile = (rf_survey_cfg.profile + 1) % 3;
+      rf_survey_cfg.profile = (rf_survey_cfg.profile + 1) % 4;
       break;
     case 4:
       rf_survey_cfg.detect_mode = (rf_survey_cfg.detect_mode + 1) % 3;

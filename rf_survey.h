@@ -15,6 +15,7 @@ enum {
   SURVEY_PROF_FAST = 0,     // Pass1 RBW 600k, Pass2 3k..30k (wide -> 100k)
   SURVEY_PROF_BALANCED = 1, // Pass1 RBW 300k, Pass2 1k..10k (wide -> 30k)
   SURVEY_PROF_DEEP = 2,     // Pass1 RBW 100k, Pass2 200Hz..3k (wide -> 10k)
+  SURVEY_PROF_SENS = 3,     // Max sensitivity: LNA ON, Atten 0dB, RBW down to 200Hz, 4-sigma CFAR
 };
 
 enum {

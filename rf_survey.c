@@ -52,9 +52,13 @@ static uint32_t survey_pick_rbw_x10(freq_t span_hz, uint8_t pass, uint8_t profil
 
   uint32_t min_x10 = 2, max_x10 = 6000;
   if (pass == 1) {
-    max_x10 = (profile == SURVEY_PROF_FAST) ? 6000 :
-              (profile == SURVEY_PROF_DEEP) ? 1000 : 3000;
-    min_x10 = 100; // >= 10 kHz for Pass 1 overview
+    if (profile == SURVEY_PROF_SENS) {
+      min_x10 = 10;   max_x10 = 300;  // 1 kHz .. 30 kHz for max sensitivity
+    } else {
+      max_x10 = (profile == SURVEY_PROF_FAST) ? 6000 :
+                (profile == SURVEY_PROF_DEEP) ? 1000 : 3000;
+      min_x10 = 100; // >= 10 kHz for Pass 1 overview
+    }
   } else {
     bool wide_zone = (span_hz > 10000000ULL); // > 10 MHz (LTE, Wi-Fi, TV, broadband)
     if (profile == SURVEY_PROF_FAST) {
@@ -63,6 +67,9 @@ static uint32_t survey_pick_rbw_x10(freq_t span_hz, uint8_t pass, uint8_t profil
     } else if (profile == SURVEY_PROF_DEEP) {
       min_x10 = 2;
       max_x10 = wide_zone ? 100 : 30;     // 200Hz..3 kHz (10 kHz for wide)
+    } else if (profile == SURVEY_PROF_SENS) {
+      min_x10 = 2;
+      max_x10 = wide_zone ? 30 : 10;      // 200Hz..1 kHz (3 kHz for wide)
     } else {
       min_x10 = 10;
       max_x10 = wide_zone ? 300 : 100;    // 1..10 kHz (30 kHz for wide)
@@ -79,10 +86,12 @@ static uint32_t survey_pick_rbw_x10(freq_t span_hz, uint8_t pass, uint8_t profil
   return max_x10;
 }
 
-static float survey_estimate_noise_floor(const float *avg_trace, uint16_t points)
+static float survey_estimate_noise_stats(const float *avg_trace, uint16_t points, float *out_sigma)
 {
-  if (points == 0)
+  if (points == 0) {
+    if (out_sigma) *out_sigma = 1.5f;
     return -100.0f;
+  }
 
   float sum = 0.0f;
   for (uint16_t i = 0; i < points; i++)
@@ -101,6 +110,20 @@ static float survey_estimate_noise_floor(const float *avg_trace, uint16_t points
     }
     if (cnt > 0)
       mean = s2 / (float)cnt;
+  }
+
+  if (out_sigma) {
+    float cut = mean + 2.5f;
+    float var = 0.0f;
+    uint16_t cnt = 0;
+    for (uint16_t i = 0; i < points; i++) {
+      if (avg_trace[i] <= cut) {
+        float d = avg_trace[i] - mean;
+        var += d * d;
+        cnt++;
+      }
+    }
+    *out_sigma = (cnt > 1) ? sqrtf(var / (float)(cnt - 1)) : 1.5f;
   }
   return mean;
 }
@@ -266,12 +289,17 @@ static void survey_draw_buttons(bool running)
   char b2[16];
   survey_draw_btn(0, running ? "STOP" : "SCAN", running ? "ABORT" : "START", running);
   survey_draw_btn(1, "RANGE", rf_survey_cfg.range_mode == SURVEY_RANGE_FULL ? "FULL" : "SPAN", false);
-  plot_printf(b2, sizeof(b2), "%ux", rf_survey_cfg.avg_count);
-  survey_draw_btn(2, "AVG", b2, false);
+  if (rf_survey_cfg.avg_count == 0)
+    survey_draw_btn(2, "AVG", "INF", false);
+  else {
+    plot_printf(b2, sizeof(b2), "%ux", rf_survey_cfg.avg_count);
+    survey_draw_btn(2, "AVG", b2, false);
+  }
   survey_draw_btn(3, "MODE", rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE ? "ADAPT" : "UNIF", false);
   survey_draw_btn(4, "PROF",
                   rf_survey_cfg.profile == SURVEY_PROF_FAST ? "FAST" :
-                  rf_survey_cfg.profile == SURVEY_PROF_DEEP ? "DEEP" : "BAL", false);
+                  rf_survey_cfg.profile == SURVEY_PROF_DEEP ? "DEEP" :
+                  rf_survey_cfg.profile == SURVEY_PROF_SENS ? "SENS" : "BAL", false);
   survey_draw_btn(5, "EXIT", "BACK", false);
 }
 
@@ -471,7 +499,8 @@ void rf_survey_run(bool from_console)
 #endif
 
   freq_t seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
-                    (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL : 125000000ULL;
+                    (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL :
+                    (rf_survey_cfg.profile == SURVEY_PROF_SENS) ?  10000000ULL : 125000000ULL;
 
   freq_t f_min, f_max;
   if (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) {
@@ -504,6 +533,14 @@ void rf_survey_run(bool from_console)
   uint8_t old_spur = setting.spur_removal;
   setting.spur_removal = rf_survey_cfg.spur_removal;
 #endif
+  uint8_t old_lna = setting.lna;
+  uint8_t old_auto_atten = setting.auto_attenuation;
+  float old_atten = get_attenuation();
+  if (rf_survey_cfg.profile == SURVEY_PROF_SENS) {
+    setting.lna = true;
+    setting.auto_attenuation = false;
+    set_attenuation(0.0f);
+  }
 
   setting.average[TRACE_ACTUAL] = AV_OFF;
   setting.stored[TRACE_ACTUAL] = false;
@@ -539,7 +576,8 @@ void rf_survey_run(bool from_console)
     const char *det_name = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
                            (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? "PEAK" : "AVG+PEAK";
     const char *prof_name = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? "FAST" :
-                            (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" : "BALANCED";
+                            (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" :
+                            (rf_survey_cfg.profile == SURVEY_PROF_SENS) ? "SENS" : "BALANCED";
     const char *avg_mode_s = (rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE) ? "ADAPTIVE" : "UNIFORM";
     const char *lna_str = setting.lna ? "ON" : "OFF";
     int atten_db = setting.auto_attenuation ? -1 : (int)get_attenuation();
@@ -577,6 +615,67 @@ void rf_survey_run(bool from_console)
     shell_printf("Survey started: %s (%u segs)\r\n", survey_last_file, total_segs);
   }
 
+  // ---------------- INF LIVE INTEGRATION MODE (avg_count == 0) ----------------
+  if (rf_survey_cfg.avg_count == 0) {
+    freq_t int_stop = f_max;
+    uint32_t rbw_x10 = survey_pick_rbw_x10(int_stop - f_min, 1, rf_survey_cfg.profile);
+    uint32_t rbw_hz = rbw_x10 * 100;
+    set_RBW(rbw_x10);
+    set_frequencies(f_min, int_stop, POINTS_COUNT);
+    if (!from_console)
+      survey_draw_dashboard(1, 0, 100, f_min, rbw_hz, -100.0f, 0, true, false, true);
+    else
+      shell_printf("Live integration started: %s (send any key to stop & save)\r\n", survey_last_file);
+
+    uint32_t n = 0;
+    float nf = -100.0f, sigma = 1.5f;
+    while (1) {
+      if (ui_survey_abort_requested() || operation_requested != OP_NONE)
+        break;
+      setting.sweep = true;
+      sweep(true);
+      setting.sweep = false;
+      if (operation_requested != OP_NONE)
+        break;
+      n++;
+      float inv_n = 1.0f / (float)n;
+      for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+        float v = value(measured[TRACE_ACTUAL][i]);
+        if (n == 1) {
+          measured[TRACE_TEMP][i] = v;
+          measured[TRACE_STORED][i] = v;
+        } else {
+          measured[TRACE_TEMP][i] += (v - measured[TRACE_TEMP][i]) * inv_n;
+          if (v > measured[TRACE_STORED][i])
+            measured[TRACE_STORED][i] = v;
+        }
+      }
+      nf = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, &sigma);
+      survey_has_plot = true;
+      survey_last_nf = nf;
+      survey_last_freq = int_stop;
+      survey_last_rbw = rbw_hz;
+      if (!from_console)
+        survey_draw_dashboard(1, (uint16_t)(n > 999 ? 999 : n), 999, int_stop, rbw_hz, nf, (uint16_t)(sigma * 10.0f), false, true, true);
+    }
+
+    if (n > 0) {
+      float eff_thr = (rf_survey_cfg.profile == SURVEY_PROF_SENS)
+                        ? fminf((float)rf_survey_cfg.thresh_db, fmaxf(2.5f, 4.0f * sigma))
+                        : (float)rf_survey_cfg.thresh_db;
+      for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+        float snr = measured[TRACE_STORED][i] - nf;
+        if (snr >= eff_thr)
+          survey_record_top_peak(getFrequency(i), measured[TRACE_STORED][i], measured[TRACE_TEMP][i], snr);
+      }
+      survey_write_trace_csv(rbw_hz, 1, (uint16_t)(n > 65535 ? 65535 : n), nf);
+      if (from_console)
+        shell_printf("Integrated N=%u sweeps, NF=%.2f dBm, sigma=%.2f dB\r\n", n, nf, sigma);
+    }
+    aborted = false;
+    goto close_file;
+  }
+
   // ---------------- PASS 1: Overview ----------------
   for (uint16_t s = 0; s < total_segs; s++) {
     freq_t seg_start = f_min + (freq_t)s * seg_span;
@@ -596,7 +695,14 @@ void rf_survey_run(bool from_console)
       break;
     }
 
-    float noise_floor = survey_estimate_noise_floor(measured[TRACE_TEMP], POINTS_COUNT);
+    float noise_sigma = 1.5f;
+    float noise_floor = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, &noise_sigma);
+    float eff_thresh = (float)rf_survey_cfg.thresh_db;
+    if (rf_survey_cfg.profile == SURVEY_PROF_SENS) {
+      float cfar_thr = 4.0f * noise_sigma;
+      if (cfar_thr < 2.5f) cfar_thr = 2.5f;
+      if (cfar_thr < eff_thresh) eff_thresh = cfar_thr;
+    }
     freq_t step_hz = (seg_stop - seg_start) / (POINTS_COUNT - 1);
     freq_t guard = step_hz * 2;
     if (guard < 100000ULL) guard = 100000ULL;
@@ -613,7 +719,7 @@ void rf_survey_run(bool from_console)
                      (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? peak_v :
                      (peak_v > avg_v ? peak_v : avg_v);
       float snr = metric - noise_floor;
-      bool active = (snr >= (float)rf_survey_cfg.thresh_db);
+      bool active = (snr >= eff_thresh);
 
       if (active) {
         freq_t f = getFrequency(i);
@@ -690,7 +796,7 @@ void rf_survey_run(bool from_console)
           break;
         }
 
-        last_nf = survey_estimate_noise_floor(measured[TRACE_TEMP], POINTS_COUNT);
+        last_nf = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, NULL);
         // Refine top peak list with high-resolution Pass 2 frequency/level
         uint16_t best_i = 0;
         for (uint16_t i = 1; i < POINTS_COUNT; i++) {
@@ -737,6 +843,10 @@ restore:
 #ifdef __SPUR__
   setting.spur_removal = old_spur;
 #endif
+  setting.lna = old_lna;
+  setting.auto_attenuation = old_auto_atten;
+  if (!old_auto_atten)
+    set_attenuation(old_atten);
   setting.average[TRACE_ACTUAL] = old_avg;
   setting.stored[TRACE_ACTUAL] = old_stored0;
   setting.stored[TRACE_STORED] = old_stored1;
@@ -798,11 +908,13 @@ void rf_survey_ui(void)
         rf_survey_cfg.range_mode = (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL)
                                      ? SURVEY_RANGE_SPAN : SURVEY_RANGE_FULL;
         survey_draw_buttons(false);
-      } else if (btn == 2) { // AVG
+      } else if (btn == 2) { // AVG (1, 4, 8, 16, 32, 64, INF)
         if (rf_survey_cfg.avg_count == 1) rf_survey_cfg.avg_count = 4;
         else if (rf_survey_cfg.avg_count == 4) rf_survey_cfg.avg_count = 8;
         else if (rf_survey_cfg.avg_count == 8) rf_survey_cfg.avg_count = 16;
         else if (rf_survey_cfg.avg_count == 16) rf_survey_cfg.avg_count = 32;
+        else if (rf_survey_cfg.avg_count == 32) rf_survey_cfg.avg_count = 64;
+        else if (rf_survey_cfg.avg_count == 64) rf_survey_cfg.avg_count = 0; // INF
         else rf_survey_cfg.avg_count = 1;
         survey_draw_buttons(false);
       } else if (btn == 3) { // AVG MODE (UNIFORM / ADAPTIVE)
@@ -810,7 +922,7 @@ void rf_survey_ui(void)
                                    ? SURVEY_AVG_ADAPTIVE : SURVEY_AVG_UNIFORM;
         survey_draw_buttons(false);
       } else if (btn == 4) { // PROFILE
-        rf_survey_cfg.profile = (rf_survey_cfg.profile + 1) % 3;
+        rf_survey_cfg.profile = (rf_survey_cfg.profile + 1) % 4;
         survey_draw_buttons(false);
       } else if (btn == 5) { // EXIT
         break;

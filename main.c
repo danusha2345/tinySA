@@ -2801,7 +2801,7 @@ VNA_SHELL_FUNCTION(cmd_survey)
 {
   for (int i = 0; i < argc; i++) {
     if (strcmp(argv[i], "help") == 0 || strcmp(argv[i], "?") == 0) {
-      usage_printf("survey [full|span] [fast|bal|deep] [uni|adp] [avg=1..32] [thr=6..20]\r\n");
+      usage_printf("survey [full|span] [fast|bal|deep|sens] [uni|adp] [avg=0..128] [thr=3..40]\r\n");
       return;
     }
     if (strcmp(argv[i], "full") == 0) rf_survey_cfg.range_mode = SURVEY_RANGE_FULL;
@@ -2809,6 +2809,8 @@ VNA_SHELL_FUNCTION(cmd_survey)
     else if (strcmp(argv[i], "fast") == 0) rf_survey_cfg.profile = SURVEY_PROF_FAST;
     else if (strcmp(argv[i], "bal") == 0) rf_survey_cfg.profile = SURVEY_PROF_BALANCED;
     else if (strcmp(argv[i], "deep") == 0) rf_survey_cfg.profile = SURVEY_PROF_DEEP;
+    else if (strcmp(argv[i], "sens") == 0) rf_survey_cfg.profile = SURVEY_PROF_SENS;
+    else if (strcmp(argv[i], "inf") == 0) rf_survey_cfg.avg_count = 0;
     else if (strcmp(argv[i], "uni") == 0) rf_survey_cfg.avg_mode = SURVEY_AVG_UNIFORM;
     else if (strcmp(argv[i], "adp") == 0) rf_survey_cfg.avg_mode = SURVEY_AVG_ADAPTIVE;
     else if (strcmp(argv[i], "avg") == 0) rf_survey_cfg.detect_mode = SURVEY_DET_AVG_ONLY;
@@ -2816,7 +2818,7 @@ VNA_SHELL_FUNCTION(cmd_survey)
     else if (strcmp(argv[i], "both") == 0) rf_survey_cfg.detect_mode = SURVEY_DET_AVG_PEAK;
     else if (strncmp(argv[i], "avg=", 4) == 0) {
       int v = my_atoi(argv[i] + 4);
-      if (v >= 1 && v <= 32) rf_survey_cfg.avg_count = (uint8_t)v;
+      if (v >= 0 && v <= 128) rf_survey_cfg.avg_count = (uint8_t)v;
     } else if (strncmp(argv[i], "thr=", 4) == 0) {
       int v = my_atoi(argv[i] + 4);
       if (v >= 3 && v <= 40) rf_survey_cfg.thresh_db = (uint8_t)v;
