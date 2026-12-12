@@ -20,6 +20,9 @@
 
 #include "usbcfg.h"
 #include "nanovna.h"
+#ifdef __RF_SURVEY__
+#include "rf_survey.h"
+#endif
 
 #include <chprintf.h>
 #include <string.h>
@@ -350,6 +353,12 @@ static THD_FUNCTION(Thread1, arg)
     // Process UI inputs
     if (!(sweep_mode & SWEEP_SELFTEST))
       ui_process();
+#ifdef __RF_SURVEY__
+    if (rf_survey_open_req) {
+      rf_survey_open_req = false;
+      rf_survey_ui();
+    }
+#endif
     // Process collected data, calculate trace coordinates and plot only if scan
     // completed
     if (completed) {

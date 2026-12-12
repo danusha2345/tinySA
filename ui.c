@@ -5487,7 +5487,8 @@ static UI_FUNCTION_CALLBACK(menu_rf_survey_start_cb)
 {
   (void)data;
   touch_wait_release();
-  rf_survey_ui();
+  rf_survey_open_req = true;
+  ui_mode_normal();
 }
 
 static UI_FUNCTION_ADV_CALLBACK(menu_rf_survey_opt_acb)

@@ -43,6 +43,7 @@ typedef struct {
 } rf_survey_cfg_t;
 
 extern rf_survey_cfg_t rf_survey_cfg;
+extern volatile bool rf_survey_open_req;
 
 void rf_survey_run(bool from_console);
 void rf_survey_ui(void);

@@ -23,6 +23,28 @@ rf_survey_cfg_t rf_survey_cfg = {
   .force_lna = 0,
 };
 
+volatile bool rf_survey_open_req = false;
+
+typedef struct {
+  freq_t f_min;
+  freq_t f_max;
+  freq_t seg_span;
+  uint16_t total_segs;
+  uint32_t old_points;
+  uint32_t old_rbw;
+  float old_atten;
+  uint8_t old_avg;
+  uint8_t old_lna;
+  uint8_t old_auto_atten;
+  uint8_t old_multi_band;
+  uint8_t old_spur;
+  bool old_stored0;
+  bool old_stored1;
+  bool old_stored3;
+} survey_ctx_t;
+
+static survey_ctx_t __attribute__((section(".ram4"))) survey_ctx;
+
 static survey_zone_t __attribute__((section(".ram4"))) survey_zones[SURVEY_MAX_ZONES];
 static uint16_t survey_zone_count = 0;
 static int8_t __attribute__((section(".ram4"))) survey_ov_avg[POINTS_COUNT];
@@ -50,7 +72,8 @@ static uint32_t survey_pick_rbw_x10(freq_t span_hz, uint8_t pass, uint8_t profil
   uint32_t min_x10 = 2, max_x10 = 6000;
   if (pass == 1) {
     if (profile == SURVEY_PROF_SENS) {
-      min_x10 = 10;   max_x10 = 300;  // 1 kHz .. 30 kHz for max sensitivity
+      min_x10 = 10;
+      max_x10 = (span_hz > 20000000ULL) ? 3000 : 300; // 1..30 kHz narrow, up to 300 kHz wide
     } else {
       max_x10 = (profile == SURVEY_PROF_FAST) ? 6000 :
                 (profile == SURVEY_PROF_DEEP) ? 1000 : 3000;
@@ -258,7 +281,6 @@ static void survey_draw_buttons(bool running, bool in_setup)
 #ifdef __UI_OFF__
   if (ui_off) return;
 #endif
-  char b2[16];
   survey_draw_rect_btn(SB_BTN_X(0), SB_BTN_Y, SB_BTN_W, SB_BTN_H,
                        running ? "STOP" : "SCAN", running ? "ABORT" : "START", running);
   survey_draw_rect_btn(SB_BTN_X(1), SB_BTN_Y, SB_BTN_W, SB_BTN_H,
@@ -266,8 +288,8 @@ static void survey_draw_buttons(bool running, bool in_setup)
   if (rf_survey_cfg.avg_count == 0)
     survey_draw_rect_btn(SB_BTN_X(2), SB_BTN_Y, SB_BTN_W, SB_BTN_H, "AVG", "INF", false);
   else {
-    plot_printf(b2, sizeof(b2), "%ux", rf_survey_cfg.avg_count);
-    survey_draw_rect_btn(SB_BTN_X(2), SB_BTN_Y, SB_BTN_W, SB_BTN_H, "AVG", b2, false);
+    plot_printf(survey_line, sizeof(survey_line), "%ux", rf_survey_cfg.avg_count);
+    survey_draw_rect_btn(SB_BTN_X(2), SB_BTN_Y, SB_BTN_W, SB_BTN_H, "AVG", survey_line, false);
   }
   survey_draw_rect_btn(SB_BTN_X(3), SB_BTN_Y, SB_BTN_W, SB_BTN_H, "PROF",
                        rf_survey_cfg.profile == SURVEY_PROF_FAST ? "FAST" :
@@ -483,197 +505,97 @@ static bool survey_run_avg_segment(freq_t seg_start, freq_t seg_stop, uint16_t p
   return true;
 }
 
-void rf_survey_run(bool from_console)
+static __attribute__((noinline)) FRESULT survey_write_header(void)
 {
-#ifdef __DISABLE_HOT_INSERT__
-  if (!sd_card_inserted_at_boot) {
-    if (from_console)
-      shell_printf("Error: Restart tinySA to use SD card\r\n");
-    else
-      drawMessageBox("Warning:", "Restart tinySA to use SD card", 2000);
-    return;
-  }
-#endif
+  char *buf = (char *)spi_buffer;
+  const char *det_name = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
+                         (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? "PEAK" : "AVG+PEAK";
+  const char *prof_name = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? "FAST" :
+                          (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" :
+                          (rf_survey_cfg.profile == SURVEY_PROF_SENS) ? "SENS" : "BALANCED";
+  const char *avg_mode_s = (rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE) ? "ADAPTIVE" : "UNIFORM";
+  const char *lna_str = setting.lna ? "ON" : "OFF";
+  int atten_db = setting.auto_attenuation ? -1 : (int)get_attenuation();
+  buf += plot_printf(buf, 512,
+    "# Instrument: Zeenko ZS-407 (tinySA Ultra+)\r\n"
+    "# Mode: Dual-Pass Adaptive RF Survey\r\n"
+    "# File: %s\r\n"
+    "# Range_Hz: %U - %U\r\n"
+    "# Profile: %s (Adaptive RBW)\r\n"
+    "# Averaging: %u (%s)\r\n"
+    "# Threshold_dB: %u\r\n"
+    "# DetectMode: %s\r\n"
+    "# LNA: %s\r\n"
+    "# SpurRemoval: %s\r\n"
+    "# Atten_dB: %d\r\n"
+    "# Unit: dBm\r\n"
+    "Freq_Hz,Avg_dBm,Peak_dBm,RBW_Hz,Pass,Zone_ID,NoiseFloor_dBm\r\n",
+    survey_last_file, survey_ctx.f_min, survey_ctx.f_max, prof_name,
+    rf_survey_cfg.avg_count, avg_mode_s, rf_survey_cfg.thresh_db, det_name,
+    lna_str, rf_survey_cfg.spur_removal ? "ON" : "OFF", atten_db);
+  return survey_write_buf((char *)spi_buffer, buf - (char *)spi_buffer);
+}
 
-  freq_t f_min, f_max;
-  if (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) {
-    f_min = (minFreq < 100000ULL) ? 100000ULL : minFreq;
-    freq_t ultra_cap = config.ultra ? 7300000000ULL : 900000000ULL;
-    f_max = (maxFreq > ultra_cap) ? ultra_cap : maxFreq;
-  } else {
-    f_min = get_sweep_frequency(ST_START);
-    f_max = get_sweep_frequency(ST_STOP);
-  }
-  if (f_max <= f_min) {
-    f_min = 100000ULL;
-    f_max = config.ultra ? 7300000000ULL : 900000000ULL;
-  }
+static __attribute__((noinline)) void survey_run_inf(bool from_console)
+{
+  freq_t f_min = survey_ctx.f_min;
+  freq_t int_stop = survey_ctx.f_max;
+  uint32_t rbw_x10 = survey_pick_rbw_x10(int_stop - f_min, 1, rf_survey_cfg.profile);
+  uint32_t rbw_hz = rbw_x10 * 100;
+  set_frequencies(f_min, int_stop, POINTS_COUNT);
+  set_RBW(rbw_x10);
+  if (!from_console)
+    survey_draw_dashboard(1, 0, 100, f_min, rbw_hz, -100.0f, 0, true, false, true);
+  else
+    shell_printf("Live integration started: %s (send any key to stop & save)\r\n", survey_last_file);
 
-  freq_t seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
-                    (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL :
-                    (rf_survey_cfg.profile == SURVEY_PROF_SENS) ?  10000000ULL : 125000000ULL;
-  // Prevent SENS from splitting a wide span into 100+ segments
-  if (rf_survey_cfg.profile == SURVEY_PROF_SENS && (f_max - f_min) > 100000000ULL)
-    seg_span = (f_max - f_min) / 10;
-
-  operation_requested = OP_NONE;
-  pause_sweep();
-
-  uint32_t old_points = sweep_points;
-  uint32_t old_rbw = setting.rbw_x10;
-  uint8_t old_avg = setting.average[TRACE_ACTUAL];
-  bool old_stored0 = setting.stored[TRACE_ACTUAL];
-  bool old_stored1 = setting.stored[TRACE_STORED];
-  bool old_stored3 = setting.stored[TRACE_TEMP];
-#ifdef __BANDS__
-  uint8_t old_multi_band = setting.multi_band;
-  setting.multi_band = false;
-#endif
-#ifdef __SPUR__
-  uint8_t old_spur = setting.spur_removal;
-  setting.spur_removal = rf_survey_cfg.spur_removal;
-#endif
-  uint8_t old_lna = setting.lna;
-  uint8_t old_auto_atten = setting.auto_attenuation;
-  float old_atten = get_attenuation();
-  if (rf_survey_cfg.profile == SURVEY_PROF_SENS || rf_survey_cfg.force_lna) {
-    setting.lna = true;
-    if (rf_survey_cfg.profile == SURVEY_PROF_SENS) {
-      setting.auto_attenuation = false;
-      set_attenuation(0.0f);
+  uint32_t n = 0;
+  float nf = -100.0f, sigma = 1.5f;
+  while (1) {
+    if (ui_survey_abort_requested() || operation_requested != OP_NONE)
+      break;
+    setting.sweep = true;
+    sweep(true);
+    setting.sweep = false;
+    if (operation_requested != OP_NONE)
+      break;
+    n++;
+    float inv_n = 1.0f / (float)n;
+    for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+      float v = value(measured[TRACE_ACTUAL][i]);
+      if (n == 1) {
+        measured[TRACE_TEMP][i] = v;
+        measured[TRACE_STORED][i] = v;
+      } else {
+        measured[TRACE_TEMP][i] += (v - measured[TRACE_TEMP][i]) * inv_n;
+        if (v > measured[TRACE_STORED][i])
+          measured[TRACE_STORED][i] = v;
+      }
     }
+    nf = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, &sigma);
+    survey_has_plot = true;
+    survey_last_nf = nf;
+    survey_last_freq = int_stop;
+    survey_last_rbw = rbw_hz;
+    if (!from_console)
+      survey_draw_dashboard(1, (uint16_t)(n > 999 ? 999 : n), 999, int_stop, rbw_hz, nf, (uint16_t)(sigma * 10.0f), false, true, true);
   }
 
-  setting.average[TRACE_ACTUAL] = AV_OFF;
-  setting.stored[TRACE_ACTUAL] = false;
-  setting.stored[TRACE_STORED] = true;
-  setting.stored[TRACE_TEMP] = true;
-  sweep_points = POINTS_COUNT;
-
-  FRESULT res = f_mount(fs_volume, "", 1);
-  if (res != FR_OK) {
-    if (from_console) shell_printf("SD mount failed (%d)\r\n", res);
-    else drawMessageBox("RF SURVEY", "SD mount failed", 2000);
-    goto restore;
+  if (n > 0) {
+    survey_write_trace_csv(rbw_hz, 1, (uint16_t)(n > 65535 ? 65535 : n), nf);
+    if (from_console)
+      shell_printf("Integrated N=%u sweeps, NF=%.2f dBm, sigma=%.2f dB\r\n", n, nf, sigma);
   }
+}
 
-  uint32_t tr = rtc_get_tr_bcd();
-  uint32_t dr = rtc_get_dr_bcd();
-  plot_printf(survey_last_file, sizeof(survey_last_file), "SR_%06x_%06x.CSV", dr, tr);
-  survey_has_file = true;
-  res = f_open(fs_file, survey_last_file, FA_CREATE_ALWAYS | FA_READ | FA_WRITE);
-  if (res != FR_OK) {
-    if (from_console) shell_printf("SD open failed (%d)\r\n", res);
-    else drawMessageBox("RF SURVEY", "SD open failed", 2000);
-    goto restore;
-  }
-
-  bool aborted = false;
-  survey_zone_count = 0;
-  survey_has_plot = false;
-  survey_has_overview = false;
-  for (uint16_t i = 0; i < POINTS_COUNT; i++) {
-    survey_ov_avg[i] = -128;
-    survey_ov_pk[i] = -128;
-  }
-
-  // Write metadata header
-  {
-    char *buf = (char *)spi_buffer;
-    const char *det_name = (rf_survey_cfg.detect_mode == SURVEY_DET_AVG_ONLY) ? "AVG" :
-                           (rf_survey_cfg.detect_mode == SURVEY_DET_PEAK_ONLY) ? "PEAK" : "AVG+PEAK";
-    const char *prof_name = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? "FAST" :
-                            (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ? "DEEP" :
-                            (rf_survey_cfg.profile == SURVEY_PROF_SENS) ? "SENS" : "BALANCED";
-    const char *avg_mode_s = (rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE) ? "ADAPTIVE" : "UNIFORM";
-    const char *lna_str = setting.lna ? "ON" : "OFF";
-    int atten_db = setting.auto_attenuation ? -1 : (int)get_attenuation();
-    buf += plot_printf(buf, 512,
-      "# Instrument: Zeenko ZS-407 (tinySA Ultra+)\r\n"
-      "# Mode: Dual-Pass Adaptive RF Survey\r\n"
-      "# File: %s\r\n"
-      "# Range_Hz: %U - %U\r\n"
-      "# Profile: %s (Adaptive RBW)\r\n"
-      "# Averaging: %u (%s)\r\n"
-      "# Threshold_dB: %u\r\n"
-      "# DetectMode: %s\r\n"
-      "# LNA: %s\r\n"
-      "# SpurRemoval: %s\r\n"
-      "# Atten_dB: %d\r\n"
-      "# Unit: dBm\r\n"
-      "Freq_Hz,Avg_dBm,Peak_dBm,RBW_Hz,Pass,Zone_ID,NoiseFloor_dBm\r\n",
-      survey_last_file, f_min, f_max, prof_name,
-      rf_survey_cfg.avg_count, avg_mode_s, rf_survey_cfg.thresh_db, det_name,
-      lna_str, rf_survey_cfg.spur_removal ? "ON" : "OFF", atten_db);
-    res = survey_write_buf((char *)spi_buffer, buf - (char *)spi_buffer);
-    if (res != FR_OK) { aborted = true; goto close_file; }
-  }
-
-  uint16_t total_segs = (uint16_t)(((f_max - f_min) + seg_span - 1) / seg_span);
-  if (total_segs == 0) total_segs = 1;
-
+static __attribute__((noinline)) bool survey_run_pass1(bool from_console)
+{
+  freq_t f_min = survey_ctx.f_min;
+  freq_t f_max = survey_ctx.f_max;
+  freq_t seg_span = survey_ctx.seg_span;
+  uint16_t total_segs = survey_ctx.total_segs;
   bool allow_early = (rf_survey_cfg.avg_mode == SURVEY_AVG_ADAPTIVE);
 
-  if (!from_console) {
-    survey_draw_dashboard(1, 0, total_segs, f_min, 0, -100.0f, 0, true, false, true);
-  } else {
-    shell_printf("Survey started: %s (%u segs)\r\n", survey_last_file, total_segs);
-  }
-
-  // ---------------- INF LIVE INTEGRATION MODE (avg_count == 0) ----------------
-  if (rf_survey_cfg.avg_count == 0) {
-    freq_t int_stop = f_max;
-    uint32_t rbw_x10 = survey_pick_rbw_x10(int_stop - f_min, 1, rf_survey_cfg.profile);
-    uint32_t rbw_hz = rbw_x10 * 100;
-    set_frequencies(f_min, int_stop, POINTS_COUNT);
-    set_RBW(rbw_x10);
-    if (!from_console)
-      survey_draw_dashboard(1, 0, 100, f_min, rbw_hz, -100.0f, 0, true, false, true);
-    else
-      shell_printf("Live integration started: %s (send any key to stop & save)\r\n", survey_last_file);
-
-    uint32_t n = 0;
-    float nf = -100.0f, sigma = 1.5f;
-    while (1) {
-      if (ui_survey_abort_requested() || operation_requested != OP_NONE)
-        break;
-      setting.sweep = true;
-      sweep(true);
-      setting.sweep = false;
-      if (operation_requested != OP_NONE)
-        break;
-      n++;
-      float inv_n = 1.0f / (float)n;
-      for (uint16_t i = 0; i < POINTS_COUNT; i++) {
-        float v = value(measured[TRACE_ACTUAL][i]);
-        if (n == 1) {
-          measured[TRACE_TEMP][i] = v;
-          measured[TRACE_STORED][i] = v;
-        } else {
-          measured[TRACE_TEMP][i] += (v - measured[TRACE_TEMP][i]) * inv_n;
-          if (v > measured[TRACE_STORED][i])
-            measured[TRACE_STORED][i] = v;
-        }
-      }
-      nf = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, &sigma);
-      survey_has_plot = true;
-      survey_last_nf = nf;
-      survey_last_freq = int_stop;
-      survey_last_rbw = rbw_hz;
-      if (!from_console)
-        survey_draw_dashboard(1, (uint16_t)(n > 999 ? 999 : n), 999, int_stop, rbw_hz, nf, (uint16_t)(sigma * 10.0f), false, true, true);
-    }
-
-    if (n > 0) {
-      survey_write_trace_csv(rbw_hz, 1, (uint16_t)(n > 65535 ? 65535 : n), nf);
-      if (from_console)
-        shell_printf("Integrated N=%u sweeps, NF=%.2f dBm, sigma=%.2f dB\r\n", n, nf, sigma);
-    }
-    aborted = false;
-    goto close_file;
-  }
-
-  // ---------------- PASS 1: Overview ----------------
   for (uint16_t s = 0; s < total_segs; s++) {
     freq_t seg_start = f_min + (freq_t)s * seg_span;
     freq_t seg_stop = seg_start + seg_span;
@@ -683,10 +605,8 @@ void rf_survey_run(bool from_console)
     uint32_t rbw1_x10 = survey_pick_rbw_x10(seg_stop - seg_start, 1, rf_survey_cfg.profile);
     uint32_t rbw1_hz = rbw1_x10 * 100;
 
-    if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rbw1_x10, rf_survey_cfg.avg_count, allow_early)) {
-      aborted = true;
-      break;
-    }
+    if (!survey_run_avg_segment(seg_start, seg_stop, POINTS_COUNT, rbw1_x10, rf_survey_cfg.avg_count, allow_early))
+      return false;
 
     float noise_sigma = 1.5f;
     float noise_floor = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, &noise_sigma);
@@ -737,10 +657,8 @@ void rf_survey_run(bool from_console)
     if (in_zone)
       survey_add_zone(z_start, z_stop, z_peak_snr, guard);
 
-    if (!survey_write_trace_csv(rbw1_hz, 1, 0, noise_floor)) {
-      aborted = true;
-      break;
-    }
+    if (!survey_write_trace_csv(rbw1_hz, 1, 0, noise_floor))
+      return false;
 
     // Accumulate into full-range 450-bin overview (so final screen shows entire spectrum!)
     freq_t total_span = f_max - f_min;
@@ -797,68 +715,179 @@ void rf_survey_run(bool from_console)
       }
     }
   }
+  return true;
+}
 
-  // ---------------- PASS 2: Strongest Zones First ----------------
-  if (!aborted && survey_zone_count > 0) {
-    survey_sort_zones_by_snr();
-    uint8_t p2_cap = (rf_survey_cfg.p2_max_avg > 0) ? rf_survey_cfg.p2_max_avg : 4;
-    uint8_t p2_avg = (rf_survey_cfg.avg_count > p2_cap) ? p2_cap : rf_survey_cfg.avg_count;
-    uint8_t max_ch = (rf_survey_cfg.p2_max_chunks > 0) ? rf_survey_cfg.p2_max_chunks : 3;
-    uint16_t p2_zones = survey_zone_count;
-    if (rf_survey_cfg.profile == SURVEY_PROF_FAST) {
-      if (p2_zones > 20) p2_zones = 20;
-      if (p2_avg > 2) p2_avg = 2;
-      if (max_ch > 2) max_ch = 2;
+static __attribute__((noinline)) bool survey_run_pass2(bool from_console)
+{
+  survey_sort_zones_by_snr();
+  uint8_t p2_cap = (rf_survey_cfg.p2_max_avg > 0) ? rf_survey_cfg.p2_max_avg : 4;
+  uint8_t p2_avg = (rf_survey_cfg.avg_count > p2_cap) ? p2_cap : rf_survey_cfg.avg_count;
+  uint8_t max_ch = (rf_survey_cfg.p2_max_chunks > 0) ? rf_survey_cfg.p2_max_chunks : 3;
+  uint16_t p2_zones = survey_zone_count;
+  if (rf_survey_cfg.profile == SURVEY_PROF_FAST) {
+    if (p2_zones > 20) p2_zones = 20;
+    if (p2_avg > 2) p2_avg = 2;
+    if (max_ch > 2) max_ch = 2;
+  }
+  if (!from_console)
+    survey_draw_dashboard(2, 0, p2_zones, survey_zones[0].start, 0, -100.0f, p2_zones, false, false, true);
+  else
+    shell_printf("Pass 2: %u/%u zones (sorted by SNR)\r\n", p2_zones, survey_zone_count);
+
+  for (uint16_t z = 0; z < p2_zones; z++) {
+    freq_t zs = survey_zones[z].start;
+    freq_t ze = survey_zones[z].stop;
+    if (ze <= zs) continue;
+
+    freq_t z_span = ze - zs;
+    uint32_t rbw2_x10 = survey_pick_rbw_x10(z_span, 2, rf_survey_cfg.profile);
+    uint32_t rbw2_hz = rbw2_x10 * 100;
+    freq_t max_p2_span = (freq_t)(POINTS_COUNT - 1) * (freq_t)(rbw2_hz / 2);
+    if (max_p2_span < 200000ULL) max_p2_span = 200000ULL;
+    if (z_span > max_p2_span * (freq_t)max_ch) {
+      max_p2_span = (z_span + (freq_t)(max_ch - 1)) / (freq_t)max_ch;
+      rbw2_x10 = survey_pick_rbw_x10(max_p2_span, 1, rf_survey_cfg.profile);
+      rbw2_hz = rbw2_x10 * 100;
     }
-    if (!from_console)
-      survey_draw_dashboard(2, 0, p2_zones, survey_zones[0].start, 0, -100.0f, p2_zones, false, false, true);
+
+    float last_nf = -100.0f;
+    freq_t cur = zs;
+    while (cur < ze) {
+      freq_t sub_end = cur + max_p2_span;
+      if (sub_end > ze) sub_end = ze;
+
+      if (!survey_run_avg_segment(cur, sub_end, POINTS_COUNT, rbw2_x10, p2_avg, false))
+        return false;
+
+      last_nf = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, NULL);
+      if (!survey_write_trace_csv(rbw2_hz, 2, z + 1, last_nf))
+        return false;
+
+      survey_has_plot = true;
+      survey_last_nf = last_nf;
+      survey_last_freq = sub_end;
+      survey_last_rbw = rbw2_hz;
+      if (!from_console)
+        survey_draw_dashboard(2, z + 1, p2_zones, sub_end, rbw2_hz, last_nf, p2_zones, false, true, true);
+      cur = sub_end;
+    }
+  }
+  return true;
+}
+
+void rf_survey_run(bool from_console)
+{
+#ifdef __DISABLE_HOT_INSERT__
+  if (!sd_card_inserted_at_boot) {
+    if (from_console)
+      shell_printf("Error: Restart tinySA to use SD card\r\n");
     else
-      shell_printf("Pass 2: %u/%u zones (sorted by SNR)\r\n", p2_zones, survey_zone_count);
+      drawMessageBox("Warning:", "Restart tinySA to use SD card", 2000);
+    return;
+  }
+#endif
 
-    for (uint16_t z = 0; z < p2_zones; z++) {
-      freq_t zs = survey_zones[z].start;
-      freq_t ze = survey_zones[z].stop;
-      if (ze <= zs) continue;
+  if (rf_survey_cfg.range_mode == SURVEY_RANGE_FULL) {
+    survey_ctx.f_min = (minFreq < 100000ULL) ? 100000ULL : minFreq;
+    freq_t ultra_cap = config.ultra ? 7300000000ULL : 900000000ULL;
+    survey_ctx.f_max = (maxFreq > ultra_cap) ? ultra_cap : maxFreq;
+  } else {
+    survey_ctx.f_min = get_sweep_frequency(ST_START);
+    survey_ctx.f_max = get_sweep_frequency(ST_STOP);
+  }
+  if (survey_ctx.f_max <= survey_ctx.f_min) {
+    survey_ctx.f_min = 100000ULL;
+    survey_ctx.f_max = config.ultra ? 7300000000ULL : 900000000ULL;
+  }
 
-      freq_t z_span = ze - zs;
-      // Cap Pass 2 to at most p2_max_chunks sub-chunks per zone
-      uint32_t rbw2_x10 = survey_pick_rbw_x10(z_span, 2, rf_survey_cfg.profile);
-      uint32_t rbw2_hz = rbw2_x10 * 100;
-      freq_t max_p2_span = (freq_t)(POINTS_COUNT - 1) * (freq_t)(rbw2_hz / 2);
-      if (max_p2_span < 200000ULL) max_p2_span = 200000ULL;
-      if (z_span > max_p2_span * (freq_t)max_ch) {
-        max_p2_span = (z_span + (freq_t)(max_ch - 1)) / (freq_t)max_ch;
-        rbw2_x10 = survey_pick_rbw_x10(max_p2_span, 1, rf_survey_cfg.profile);
-        rbw2_hz = rbw2_x10 * 100;
-      }
+  survey_ctx.seg_span = (rf_survey_cfg.profile == SURVEY_PROF_FAST) ? 250000000ULL :
+                        (rf_survey_cfg.profile == SURVEY_PROF_DEEP) ?  45000000ULL :
+                        (rf_survey_cfg.profile == SURVEY_PROF_SENS) ?  10000000ULL : 125000000ULL;
+  if (rf_survey_cfg.profile == SURVEY_PROF_SENS && (survey_ctx.f_max - survey_ctx.f_min) > 100000000ULL)
+    survey_ctx.seg_span = (survey_ctx.f_max - survey_ctx.f_min) / 10;
 
-      float last_nf = -100.0f;
-      freq_t cur = zs;
-      while (cur < ze) {
-        freq_t sub_end = cur + max_p2_span;
-        if (sub_end > ze) sub_end = ze;
+  operation_requested = OP_NONE;
+  pause_sweep();
 
-        if (!survey_run_avg_segment(cur, sub_end, POINTS_COUNT, rbw2_x10, p2_avg, false)) {
-          aborted = true;
-          break;
-        }
-
-        last_nf = survey_estimate_noise_stats(measured[TRACE_TEMP], POINTS_COUNT, NULL);
-        if (!survey_write_trace_csv(rbw2_hz, 2, z + 1, last_nf)) {
-          aborted = true;
-          break;
-        }
-        survey_has_plot = true;
-        survey_last_nf = last_nf;
-        survey_last_freq = sub_end;
-        survey_last_rbw = rbw2_hz;
-        if (!from_console) {
-          survey_draw_dashboard(2, z + 1, p2_zones, sub_end, rbw2_hz, last_nf, p2_zones, false, true, true);
-        }
-        cur = sub_end;
-      }
-      if (aborted) break;
+  survey_ctx.old_points = sweep_points;
+  survey_ctx.old_rbw = setting.rbw_x10;
+  survey_ctx.old_avg = setting.average[TRACE_ACTUAL];
+  survey_ctx.old_stored0 = setting.stored[TRACE_ACTUAL];
+  survey_ctx.old_stored1 = setting.stored[TRACE_STORED];
+  survey_ctx.old_stored3 = setting.stored[TRACE_TEMP];
+#ifdef __BANDS__
+  survey_ctx.old_multi_band = setting.multi_band;
+  setting.multi_band = false;
+#endif
+#ifdef __SPUR__
+  survey_ctx.old_spur = setting.spur_removal;
+  setting.spur_removal = rf_survey_cfg.spur_removal;
+#endif
+  survey_ctx.old_lna = setting.lna;
+  survey_ctx.old_auto_atten = setting.auto_attenuation;
+  survey_ctx.old_atten = get_attenuation();
+  if (rf_survey_cfg.profile == SURVEY_PROF_SENS || rf_survey_cfg.force_lna) {
+    setting.lna = true;
+    if (rf_survey_cfg.profile == SURVEY_PROF_SENS) {
+      setting.auto_attenuation = false;
+      set_attenuation(0.0f);
     }
+  }
+
+  setting.average[TRACE_ACTUAL] = AV_OFF;
+  setting.stored[TRACE_ACTUAL] = false;
+  setting.stored[TRACE_STORED] = true;
+  setting.stored[TRACE_TEMP] = true;
+  sweep_points = POINTS_COUNT;
+
+  FRESULT res = f_mount(fs_volume, "", 1);
+  if (res != FR_OK) {
+    if (from_console) shell_printf("SD mount failed (%d)\r\n", res);
+    else drawMessageBox("RF SURVEY", "SD mount failed", 2000);
+    goto restore;
+  }
+
+  plot_printf(survey_last_file, sizeof(survey_last_file), "SR_%06x_%06x.CSV",
+              rtc_get_dr_bcd(), rtc_get_tr_bcd());
+  survey_has_file = true;
+  res = f_open(fs_file, survey_last_file, FA_CREATE_ALWAYS | FA_READ | FA_WRITE);
+  if (res != FR_OK) {
+    if (from_console) shell_printf("SD open failed (%d)\r\n", res);
+    else drawMessageBox("RF SURVEY", "SD open failed", 2000);
+    goto restore;
+  }
+
+  bool aborted = false;
+  survey_zone_count = 0;
+  survey_has_plot = false;
+  survey_has_overview = false;
+  for (uint16_t i = 0; i < POINTS_COUNT; i++) {
+    survey_ov_avg[i] = -128;
+    survey_ov_pk[i] = -128;
+  }
+
+  if (survey_write_header() != FR_OK) {
+    aborted = true;
+    goto close_file;
+  }
+
+  survey_ctx.total_segs = (uint16_t)(((survey_ctx.f_max - survey_ctx.f_min) + survey_ctx.seg_span - 1) / survey_ctx.seg_span);
+  if (survey_ctx.total_segs == 0) survey_ctx.total_segs = 1;
+
+  if (!from_console)
+    survey_draw_dashboard(1, 0, survey_ctx.total_segs, survey_ctx.f_min, 0, -100.0f, 0, true, false, true);
+  else
+    shell_printf("Survey started: %s (%u segs)\r\n", survey_last_file, survey_ctx.total_segs);
+
+  if (rf_survey_cfg.avg_count == 0) {
+    survey_run_inf(from_console);
+    aborted = false;
+  } else {
+    if (!survey_run_pass1(from_console))
+      aborted = true;
+    else if (survey_zone_count > 0 && !survey_run_pass2(from_console))
+      aborted = true;
   }
 
 close_file:
@@ -871,21 +900,21 @@ close_file:
 
 restore:
 #ifdef __BANDS__
-  setting.multi_band = old_multi_band;
+  setting.multi_band = survey_ctx.old_multi_band;
 #endif
 #ifdef __SPUR__
-  setting.spur_removal = old_spur;
+  setting.spur_removal = survey_ctx.old_spur;
 #endif
-  setting.lna = old_lna;
-  setting.auto_attenuation = old_auto_atten;
-  if (!old_auto_atten)
-    set_attenuation(old_atten);
-  setting.average[TRACE_ACTUAL] = old_avg;
-  setting.stored[TRACE_ACTUAL] = old_stored0;
-  setting.stored[TRACE_STORED] = old_stored1;
-  setting.stored[TRACE_TEMP] = old_stored3;
-  sweep_points = old_points;
-  set_RBW(old_rbw);
+  setting.lna = survey_ctx.old_lna;
+  setting.auto_attenuation = survey_ctx.old_auto_atten;
+  if (!survey_ctx.old_auto_atten)
+    set_attenuation(survey_ctx.old_atten);
+  setting.average[TRACE_ACTUAL] = survey_ctx.old_avg;
+  setting.stored[TRACE_ACTUAL] = survey_ctx.old_stored0;
+  setting.stored[TRACE_STORED] = survey_ctx.old_stored1;
+  setting.stored[TRACE_TEMP] = survey_ctx.old_stored3;
+  sweep_points = survey_ctx.old_points;
+  set_RBW(survey_ctx.old_rbw);
   update_frequencies();
   dirty = true;
   if (from_console)
@@ -910,6 +939,10 @@ void rf_survey_ui(void)
 #endif
     int tx = 0, ty = 0;
     int evt = ui_survey_poll_input(&tx, &ty);
+    if (evt == 0) {
+      chThdSleepMilliseconds(10);
+      continue;
+    }
     if (evt == 3) { // USB console command arrived (e.g. capture)
       exit_by_console = true;
       break;
